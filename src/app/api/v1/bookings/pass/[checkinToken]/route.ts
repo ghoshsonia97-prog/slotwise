@@ -1,20 +1,46 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { isPendingPaymentStatus } from "@/lib/constants/business";
+import {
+  enforceRateLimits,
+  resolveRequiredClientIp,
+} from "@/lib/auth/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 const TOKEN_REGEX = /^[a-f0-9]{32,64}$/i;
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ checkinToken: string }> },
 ) {
+  const admin = createSupabaseAdminClient();
+  const { ipHash, errorResponse: ipErrorResponse } = resolveRequiredClientIp(
+    request.headers,
+  );
+  if (ipErrorResponse || !ipHash) {
+    return ipErrorResponse!;
+  }
+
+  const ipLimit = await enforceRateLimits(
+    [
+      {
+        bucketKey: `pass:ip-1m:${ipHash}`,
+        maxHits: 30,
+        windowSeconds: 60,
+        message: "Too many booking pass requests. Please wait a moment and try again.",
+      },
+    ],
+    { adminClient: admin },
+  );
+  if (!ipLimit.allowed && ipLimit.response) {
+    return ipLimit.response;
+  }
+
   const { checkinToken } = await context.params;
   if (!TOKEN_REGEX.test(checkinToken)) {
     return apiError("BAD_REQUEST", "Invalid booking reference token.", 400);
   }
 
-  const admin = createSupabaseAdminClient();
   const { data: apt, error } = await admin
     .from("appointments")
     .select(

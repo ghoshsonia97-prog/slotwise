@@ -1,15 +1,56 @@
+import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
+import { enforceRateLimits } from "@/lib/auth/rate-limit";
+import {
+  ALLOWED_MEDIA_MIME_TYPES,
+  detectImageFormatFromBytes,
+  extractBusinessLogoStoragePath,
+  isAllowedMediaMimeType,
+  MAX_BUSINESS_MEDIA_BYTES,
+  MAX_MULTIPART_MEDIA_BYTES,
+} from "@/lib/media/image-validation";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-const ALLOWED_TYPES: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/webp": "webp",
-};
+async function readBoundedRequestBuffer(
+  request: NextRequest,
+  maxBytes: number,
+): Promise<{ buffer: Uint8Array | null; tooLarge: boolean; readError: boolean }> {
+  if (!request.body) {
+    return { buffer: null, tooLarge: false, readError: true };
+  }
 
-const MAX_BYTES = 2 * 1024 * 1024; // 2MB matches Storage bucket limit
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { buffer: null, tooLarge: true, readError: false };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { buffer: null, tooLarge: false, readError: true };
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { buffer: combined, tooLarge: false, readError: false };
+}
 
 export async function POST(
   request: NextRequest,
@@ -30,9 +71,57 @@ export async function POST(
     );
   }
 
+  const admin = createSupabaseAdminClient();
+  const mediaLimit = await enforceRateLimits(
+    [
+      {
+        bucketKey: `media:biz-10m:${business.id}`,
+        maxHits: 15,
+        windowSeconds: 600,
+        message: "Too many media uploads for this business. Please wait a few minutes and try again.",
+      },
+    ],
+    { adminClient: admin },
+  );
+  if (!mediaLimit.allowed && mediaLimit.response) {
+    return mediaLimit.response;
+  }
+
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("multipart/form-data")) {
+    return apiError("BAD_REQUEST", "Expected multipart form data.", 400);
+  }
+
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (
+      Number.isFinite(declaredBytes) &&
+      declaredBytes > MAX_MULTIPART_MEDIA_BYTES
+    ) {
+      return apiError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 413);
+    }
+  }
+
+  const bounded = await readBoundedRequestBuffer(
+    request,
+    MAX_MULTIPART_MEDIA_BYTES,
+  );
+  if (bounded.tooLarge) {
+    return apiError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 413);
+  }
+  if (bounded.readError || !bounded.buffer) {
+    return apiError("BAD_REQUEST", "Expected multipart form data.", 400);
+  }
+
   let formData: FormData;
   try {
-    formData = await request.formData();
+    const bodyBlob = new Blob([bounded.buffer as BlobPart], {
+      type: contentType,
+    });
+    formData = await new Response(bodyBlob, {
+      headers: { "content-type": contentType },
+    }).formData();
   } catch {
     return apiError("BAD_REQUEST", "Expected multipart form data.", 400);
   }
@@ -48,8 +137,7 @@ export async function POST(
     return apiError("BAD_REQUEST", "Please choose an image file to upload.", 400);
   }
 
-  const ext = ALLOWED_TYPES[file.type];
-  if (!ext) {
+  if (!isAllowedMediaMimeType(file.type)) {
     return apiError(
       "BAD_REQUEST",
       "Only PNG, JPEG, and WebP images are supported.",
@@ -57,18 +145,29 @@ export async function POST(
     );
   }
 
-  if (file.size <= 0 || file.size > MAX_BYTES) {
+  if (file.size <= 0 || file.size > MAX_BUSINESS_MEDIA_BYTES) {
     return apiError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 400);
   }
 
-  const objectPath = `${business.id}/${kind}.${ext}`;
   const buffer = Buffer.from(await file.arrayBuffer());
+  const detected = detectImageFormatFromBytes(buffer);
+  if (!detected || detected.mimeType !== file.type) {
+    return apiError(
+      "BAD_REQUEST",
+      "Uploaded file content does not match a valid PNG, JPEG, or WebP image.",
+      400,
+    );
+  }
+
+  const objectPath = `${business.id}/${kind}-${randomUUID()}.${ALLOWED_MEDIA_MIME_TYPES[detected.mimeType]}`;
+  const previousUrl =
+    kind === "logo" ? business.logo_url : business.cover_image_url;
 
   const { error: uploadError } = await supabase.storage
     .from("business-logos")
     .upload(objectPath, buffer, {
-      contentType: file.type,
-      upsert: true,
+      contentType: detected.mimeType,
+      upsert: false,
     });
 
   if (uploadError) {
@@ -78,37 +177,71 @@ export async function POST(
   const {
     data: { publicUrl },
   } = supabase.storage.from("business-logos").getPublicUrl(objectPath);
-  const versionedUrl = `${publicUrl}?v=${Date.now()}`;
 
+  const columnName = kind === "logo" ? "logo_url" : "cover_image_url";
   const updateFields =
     kind === "logo"
-      ? { logo_url: versionedUrl }
-      : { cover_image_url: versionedUrl };
+      ? { logo_url: publicUrl }
+      : { cover_image_url: publicUrl };
 
-  const { data: updatedBusiness, error: updateError } = await supabase
+  let updateQuery = supabase
     .from("businesses")
     .update(updateFields)
-    .eq("id", business.id)
-    .select("*")
-    .single();
+    .eq("id", business.id);
 
-  if (updateError) {
+  updateQuery =
+    previousUrl === null
+      ? updateQuery.is(columnName, null)
+      : updateQuery.eq(columnName, previousUrl);
+
+  const { data: updatedBusiness, error: updateError } = await updateQuery
+    .select("*")
+    .maybeSingle();
+
+  if (updateError || !updatedBusiness) {
+    // Roll back only the newly uploaded file so existing valid media stays intact.
+    const { error: rollbackError } = await supabase.storage
+      .from("business-logos")
+      .remove([objectPath]);
+    if (rollbackError) {
+      console.error("[media] Storage rollback failed:", rollbackError);
+    }
+
+    if (!updateError && !updatedBusiness) {
+      return apiError(
+        "POLICY_VIOLATION",
+        "Business media was updated concurrently by another request. Please refresh and try again.",
+        409,
+      );
+    }
     return apiError("INTERNAL_ERROR", "Unable to save image URL.", 500);
   }
 
-  const admin = createSupabaseAdminClient();
+  const previousObjectPath = extractBusinessLogoStoragePath(
+    previousUrl,
+    business.id,
+  );
+  if (previousObjectPath && previousObjectPath !== objectPath) {
+    const { error: cleanupError } = await supabase.storage
+      .from("business-logos")
+      .remove([previousObjectPath]);
+    if (cleanupError) {
+      console.error("[media] Previous media cleanup failed:", cleanupError);
+    }
+  }
+
   await admin.from("audit_logs").insert({
     business_id: business.id,
     actor_id: user.id,
     action: "business.media_updated",
     target_type: "business",
     target_id: business.id,
-    metadata: { kind },
+    metadata: { kind, objectPath },
   });
 
   return apiSuccess({
     kind,
-    url: versionedUrl,
+    url: publicUrl,
     business: updatedBusiness,
   });
 }

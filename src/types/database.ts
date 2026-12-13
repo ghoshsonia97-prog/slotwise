@@ -1267,12 +1267,31 @@ export type Database = {
         };
         Returns: Database["public"]["Tables"]["appointments"]["Row"];
       };
+      check_rate_limit: {
+        Args: {
+          p_bucket_key: string;
+          p_max_hits: number;
+          p_window_seconds: number;
+        };
+        Returns: {
+          allowed: boolean;
+          remaining: number;
+          retry_after_seconds: number;
+          reset_at: string;
+        }[];
+      };
       claim_notification_outbox: {
         Args: {
           p_limit?: number;
           p_max_attempts?: number;
         };
         Returns: Database["public"]["Tables"]["notification_outbox"]["Row"][];
+      };
+      cleanup_expired_rate_limits: {
+        Args: {
+          p_limit?: number;
+        };
+        Returns: number;
       };
       issue_queue_ticket: {
         Args: {

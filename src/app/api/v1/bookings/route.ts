@@ -6,6 +6,11 @@ import {
   formatFieldValidationSummary,
 } from "@/lib/api-response";
 import {
+  enforceRateLimits,
+  hashRateLimitValue,
+  resolveRequiredClientIp,
+} from "@/lib/auth/rate-limit";
+import {
   enqueueBookingCreatedNotifications,
   flushPendingNotificationsSafely,
 } from "@/lib/notifications/booking-events";
@@ -25,6 +30,36 @@ const BOOKING_FIELD_LABELS: Record<string, string> = {
 };
 
 export async function POST(request: NextRequest) {
+  const admin = createSupabaseAdminClient();
+  const { ipHash, errorResponse: ipErrorResponse } = resolveRequiredClientIp(
+    request.headers,
+  );
+  if (ipErrorResponse || !ipHash) {
+    return ipErrorResponse!;
+  }
+
+  const ipLimit = await enforceRateLimits(
+    [
+      {
+        bucketKey: `book:ip-1m:${ipHash}`,
+        maxHits: 10,
+        windowSeconds: 60,
+        message: "Too many booking attempts. Please wait a minute and try again.",
+      },
+      {
+        bucketKey: `book:ip-1h:${ipHash}`,
+        maxHits: 30,
+        windowSeconds: 3600,
+        message:
+          "Hourly booking limit reached from your connection. Please try again later.",
+      },
+    ],
+    { adminClient: admin },
+  );
+  if (!ipLimit.allowed && ipLimit.response) {
+    return ipLimit.response;
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -80,7 +115,38 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const admin = createSupabaseAdminClient();
+  const emailHash = hashRateLimitValue(input.customerEmail);
+  const bookingTargetRules = [
+    {
+      bucketKey: `book:ip-biz-10m:${ipHash}:${business.id}`,
+      maxHits: 6,
+      windowSeconds: 600,
+      message:
+        "Too many booking attempts for this business. Please wait a few minutes and try again.",
+    },
+    {
+      bucketKey: `book:email-10m:${emailHash}`,
+      maxHits: 4,
+      windowSeconds: 600,
+      message:
+        "Too many booking requests for this email address. Please wait a few minutes before booking again.",
+    },
+    {
+      bucketKey: `book:email-24h:${emailHash}`,
+      maxHits: 12,
+      windowSeconds: 86400,
+      message:
+        "Daily booking limit reached for this email address. Please try again tomorrow.",
+    },
+  ];
+
+  const targetLimit = await enforceRateLimits(bookingTargetRules, {
+    adminClient: admin,
+  });
+  if (!targetLimit.allowed && targetLimit.response) {
+    return targetLimit.response;
+  }
+
   const { data: appointment, error: rpcError } = await admin.rpc(
     "book_appointment",
     {

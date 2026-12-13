@@ -1,8 +1,15 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { isUserEmailVerified, requireApiUser } from "@/lib/auth/guards";
+import {
+  createRateLimitResponse,
+  enforceRateLimits,
+  resolveRequiredClientIp,
+} from "@/lib/auth/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createBusinessSchema } from "@/schemas/business";
+
+const MAX_PENDING_BUSINESSES_PER_OWNER = 3;
 
 const DEFAULT_WEEKLY_HOURS = [
   { day_of_week: 0, is_closed: true, open_time: null, close_time: null },
@@ -80,6 +87,56 @@ export async function POST(request: NextRequest) {
   }
 
   const input = parsed.data;
+  const admin = createSupabaseAdminClient();
+  const { ipHash, errorResponse: ipErrorResponse } = resolveRequiredClientIp(
+    request.headers,
+  );
+  if (ipErrorResponse || !ipHash) {
+    return ipErrorResponse!;
+  }
+
+  const rateRules = [
+    {
+      bucketKey: `biz-create:user-1h:${user.id}`,
+      maxHits: 5,
+      windowSeconds: 3600,
+      message:
+        "You have submitted too many business registrations recently. Please wait before registering another.",
+    },
+    {
+      bucketKey: `biz-create:ip-1h:${ipHash}`,
+      maxHits: 10,
+      windowSeconds: 3600,
+      message:
+        "Hourly business registration limit reached from your connection. Please try again later.",
+    },
+  ];
+
+  const rateLimit = await enforceRateLimits(rateRules, { adminClient: admin });
+  if (!rateLimit.allowed && rateLimit.response) {
+    return rateLimit.response;
+  }
+
+  const { count: pendingCount, error: pendingCountError } = await supabase
+    .from("businesses")
+    .select("id", { count: "exact", head: true })
+    .eq("owner_id", user.id)
+    .eq("status", "pending_verification");
+
+  if (pendingCountError) {
+    return apiError(
+      "INTERNAL_ERROR",
+      "Unable to verify existing pending registrations.",
+      500,
+    );
+  }
+
+  if ((pendingCount ?? 0) >= MAX_PENDING_BUSINESSES_PER_OWNER) {
+    return createRateLimitResponse(
+      `You already have ${MAX_PENDING_BUSINESSES_PER_OWNER} businesses awaiting verification. Please wait for review before registering another.`,
+      3600,
+    );
+  }
 
   const { data: category, error: catError } = await supabase
     .from("categories")
@@ -123,6 +180,15 @@ export async function POST(request: NextRequest) {
     .single();
 
   if (createError) {
+    if (
+      createError.code === "P0001" &&
+      createError.message.includes("PENDING_BUSINESS_LIMIT")
+    ) {
+      return createRateLimitResponse(
+        `You already have ${MAX_PENDING_BUSINESSES_PER_OWNER} businesses awaiting verification. Please wait for review before registering another.`,
+        3600,
+      );
+    }
     if (createError.code === "23505") {
       return apiError(
         "SLOT_CONFLICT",
@@ -146,7 +212,6 @@ export async function POST(request: NextRequest) {
 
   if (hoursError) {
     // Compensating rollback so partial registrations never persist
-    const admin = createSupabaseAdminClient();
     await admin.from("businesses").delete().eq("id", business.id);
     return apiError(
       "INTERNAL_ERROR",
@@ -155,7 +220,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const admin = createSupabaseAdminClient();
   await admin.from("audit_logs").insert({
     business_id: business.id,
     actor_id: user.id,

@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { connection } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { verifyCronRequest } from "@/lib/auth/cron";
+import { cleanupExpiredRateLimitsSafely } from "@/lib/auth/rate-limit";
 import { processNotificationOutbox } from "@/lib/notifications/outbox";
 
 async function handleOutboxCron(request: NextRequest) {
@@ -10,8 +11,11 @@ async function handleOutboxCron(request: NextRequest) {
   if (authError) return authError;
 
   try {
-    const summary = await processNotificationOutbox({ limit: 50 });
-    return apiSuccess(summary);
+    const [summary, rateLimitBucketsPurged] = await Promise.all([
+      processNotificationOutbox({ limit: 50 }),
+      cleanupExpiredRateLimitsSafely(),
+    ]);
+    return apiSuccess({ ...summary, rateLimitBucketsPurged });
   } catch (err) {
     console.error("[cron/outbox] Failed:", err);
     return apiError("INTERNAL_ERROR", "Failed to flush email outbox.", 500);

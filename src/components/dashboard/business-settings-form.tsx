@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { validateClientMediaFile } from "@/lib/media/image-validation";
 import {
   Card,
   CardContent,
@@ -110,6 +111,18 @@ export function BusinessSettingsForm({
     if (!file || !canEditProfile) return;
     setServerError(null);
     setMediaMessage(null);
+
+    const clientValidationError = validateClientMediaFile(file);
+    if (clientValidationError) {
+      setServerError(clientValidationError);
+      toast({
+        title: "Invalid image",
+        description: clientValidationError,
+        variant: "error",
+      });
+      return;
+    }
+
     setUploadingKind(kind);
 
     const formData = new FormData();
@@ -320,9 +333,11 @@ export function BusinessSettingsForm({
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
                 disabled={!canEditProfile || uploadingKind !== null}
-                onChange={(e) =>
-                  handleMediaUpload("logo", e.target.files?.[0] ?? null)
-                }
+                onChange={(e) => {
+                  const chosenFile = e.target.files?.[0] ?? null;
+                  e.currentTarget.value = "";
+                  void handleMediaUpload("logo", chosenFile);
+                }}
               />
             </div>
           </div>
@@ -347,9 +362,11 @@ export function BusinessSettingsForm({
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
                 disabled={!canEditProfile || uploadingKind !== null}
-                onChange={(e) =>
-                  handleMediaUpload("cover", e.target.files?.[0] ?? null)
-                }
+                onChange={(e) => {
+                  const chosenFile = e.target.files?.[0] ?? null;
+                  e.currentTarget.value = "";
+                  void handleMediaUpload("cover", chosenFile);
+                }}
               />
             </div>
           </div>

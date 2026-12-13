@@ -5,6 +5,10 @@ import {
   formatFieldValidationSummary,
 } from "@/lib/api-response";
 import {
+  enforceRateLimits,
+  resolveRequiredClientIp,
+} from "@/lib/auth/rate-limit";
+import {
   computeAvailableSlots,
   getDayOfWeekFromIsoDate,
   getLocalDayUtcBounds,
@@ -19,6 +23,29 @@ export async function GET(
   context: { params: Promise<{ businessId: string }> },
 ) {
   const { businessId: slugOrId } = await context.params;
+  const admin = createSupabaseAdminClient();
+  const { ipHash, errorResponse: ipErrorResponse } = resolveRequiredClientIp(
+    request.headers,
+  );
+  if (ipErrorResponse || !ipHash) {
+    return ipErrorResponse!;
+  }
+
+  const ipLimit = await enforceRateLimits(
+    [
+      {
+        bucketKey: `avail:ip-1m:${ipHash}`,
+        maxHits: 60,
+        windowSeconds: 60,
+        message: "Too many availability lookups. Please pause briefly and try again.",
+      },
+    ],
+    { adminClient: admin },
+  );
+  if (!ipLimit.allowed && ipLimit.response) {
+    return ipLimit.response;
+  }
+
   const searchParams = request.nextUrl.searchParams;
 
   const parsed = availabilityQuerySchema.safeParse({
@@ -71,6 +98,22 @@ export async function GET(
     return apiError("NOT_FOUND", "Active business not found.", 404);
   }
 
+  const bizIpLimit = await enforceRateLimits(
+    [
+      {
+        bucketKey: `avail:ip-biz-1m:${ipHash}:${business.id}`,
+        maxHits: 30,
+        windowSeconds: 60,
+        message:
+          "Too many schedule refreshes for this business. Please pause briefly and try again.",
+      },
+    ],
+    { adminClient: admin },
+  );
+  if (!bizIpLimit.allowed && bizIpLimit.response) {
+    return bizIpLimit.response;
+  }
+
   const dayOfWeek = getDayOfWeekFromIsoDate(date);
   const { startIso, endIso } = getLocalDayUtcBounds(date, business.timezone);
 
@@ -121,7 +164,6 @@ export async function GET(
 
   // Server-only non-PII read of occupied intervals & staff eligibility
   // (customer PII and other bookings are never returned to the client).
-  const admin = createSupabaseAdminClient();
   const [staffSvcRes, allSchedulesRes, timeOffRes, appointmentsRes] =
     await Promise.all([
       admin

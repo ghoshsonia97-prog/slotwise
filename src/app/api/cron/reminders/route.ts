@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { connection } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { verifyCronRequest } from "@/lib/auth/cron";
+import { cleanupExpiredRateLimitsSafely } from "@/lib/auth/rate-limit";
 import { runAppointmentReminderJob } from "@/lib/notifications/reminders";
 
 async function handleRemindersCron(request: NextRequest) {
@@ -10,8 +11,11 @@ async function handleRemindersCron(request: NextRequest) {
   if (authError) return authError;
 
   try {
-    const summary = await runAppointmentReminderJob({ processOutbox: true });
-    return apiSuccess(summary);
+    const [summary, rateLimitBucketsPurged] = await Promise.all([
+      runAppointmentReminderJob({ processOutbox: true }),
+      cleanupExpiredRateLimitsSafely(),
+    ]);
+    return apiSuccess({ ...summary, rateLimitBucketsPurged });
   } catch (err) {
     console.error("[cron/reminders] Failed:", err);
     return apiError(

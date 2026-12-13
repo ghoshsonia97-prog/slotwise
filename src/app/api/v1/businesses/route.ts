@@ -1,0 +1,172 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { apiError, apiSuccess } from "@/lib/api-response";
+import { isUserEmailVerified, requireApiUser } from "@/lib/auth/guards";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createBusinessSchema } from "@/schemas/business";
+
+const DEFAULT_WEEKLY_HOURS = [
+  { day_of_week: 0, is_closed: true, open_time: null, close_time: null },
+  { day_of_week: 1, is_closed: false, open_time: "09:00", close_time: "17:00" },
+  { day_of_week: 2, is_closed: false, open_time: "09:00", close_time: "17:00" },
+  { day_of_week: 3, is_closed: false, open_time: "09:00", close_time: "17:00" },
+  { day_of_week: 4, is_closed: false, open_time: "09:00", close_time: "17:00" },
+  { day_of_week: 5, is_closed: false, open_time: "09:00", close_time: "17:00" },
+  { day_of_week: 6, is_closed: true, open_time: null, close_time: null },
+];
+
+const BUSINESS_FIELD_LABELS: Record<string, string> = {
+  name: "Business name",
+  slug: "Public URL slug",
+  categoryId: "Category",
+  timezone: "Business timezone",
+  description: "Description",
+  phone: "Public phone",
+  email: "Public contact email",
+  addressLine1: "Street address",
+  city: "City",
+  state: "State",
+  postalCode: "Postal code",
+  country: "Country",
+};
+
+function formatFieldValidationSummary(
+  fieldErrors: Record<string, string[] | undefined>,
+): string {
+  const entries = Object.entries(fieldErrors)
+    .filter(([, messages]) => Array.isArray(messages) && messages.length > 0)
+    .slice(0, 3)
+    .map(([field, messages]) => {
+      const label = BUSINESS_FIELD_LABELS[field] ?? field;
+      return `${label}: ${messages![0]}`;
+    });
+
+  if (entries.length === 0) {
+    return "Please review the highlighted fields and try again.";
+  }
+
+  return entries.join(" ");
+}
+
+export async function POST(request: NextRequest) {
+  const { user, supabase, errorResponse } = await requireApiUser();
+  if (errorResponse || !user) {
+    return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (!isUserEmailVerified(user)) {
+    return apiError(
+      "FORBIDDEN",
+      "Verify your email address before registering a business.",
+      403,
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+  }
+
+  const parsed = createBusinessSchema.safeParse(body);
+  if (!parsed.success) {
+    const fieldErrors = parsed.error.flatten().fieldErrors;
+    return apiError(
+      "BAD_REQUEST",
+      formatFieldValidationSummary(fieldErrors),
+      400,
+      { issues: fieldErrors },
+    );
+  }
+
+  const input = parsed.data;
+
+  const { data: category, error: catError } = await supabase
+    .from("categories")
+    .select("id")
+    .eq("id", input.categoryId)
+    .eq("is_active", true)
+    .maybeSingle();
+
+  if (catError || !category) {
+    return apiError(
+      "BAD_REQUEST",
+      "Selected category is invalid or inactive.",
+      400,
+      { issues: { categoryId: ["Selected category is invalid or inactive."] } },
+    );
+  }
+
+  // User-scoped insert; RLS businesses_insert_owner enforces status = 'pending_verification'
+  // and is_published = false (DB default), and trigger on_business_created() atomically creates owner membership & business_secrets.
+  const { data: business, error: createError } = await supabase
+    .from("businesses")
+    .insert({
+      owner_id: user.id,
+      category_id: input.categoryId,
+      name: input.name,
+      slug: input.slug,
+      description: input.description,
+      phone: input.phone,
+      email: input.email,
+      address_line1: input.addressLine1,
+      city: input.city,
+      state: input.state,
+      postal_code: input.postalCode,
+      country: input.country,
+      timezone: input.timezone,
+      status: "pending_verification",
+      approved_at: null,
+      approved_by: null,
+    })
+    .select("*")
+    .single();
+
+  if (createError) {
+    if (createError.code === "23505") {
+      return apiError(
+        "SLOT_CONFLICT",
+        "This business URL slug is already taken. Please choose another.",
+        409,
+        { field: "slug" },
+      );
+    }
+    return apiError("INTERNAL_ERROR", "Unable to register business.", 500);
+  }
+
+  const { error: hoursError } = await supabase.from("business_hours").insert(
+    DEFAULT_WEEKLY_HOURS.map((h) => ({
+      business_id: business.id,
+      day_of_week: h.day_of_week,
+      is_closed: h.is_closed,
+      open_time: h.open_time,
+      close_time: h.close_time,
+    })),
+  );
+
+  if (hoursError) {
+    // Compensating rollback so partial registrations never persist
+    const admin = createSupabaseAdminClient();
+    await admin.from("businesses").delete().eq("id", business.id);
+    return apiError(
+      "INTERNAL_ERROR",
+      "Unable to initialize default business hours. Registration rolled back.",
+      500,
+    );
+  }
+
+  const admin = createSupabaseAdminClient();
+  await admin.from("audit_logs").insert({
+    business_id: business.id,
+    actor_id: user.id,
+    action: "business.registered",
+    target_type: "business",
+    target_id: business.id,
+    metadata: {
+      slug: business.slug,
+      initialStatus: business.status,
+    },
+  });
+
+  return apiSuccess({ business }, 201);
+}

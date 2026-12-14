@@ -21,21 +21,46 @@
 
 begin;
 
--- Safety guard: refuse to execute against production project unless running
--- inside a disposable test database with explicit opt-in GUC.
+-- Safety guard: fail closed unless running with explicit opt-in GUC AND an
+-- explicitly approved local storage_origin ('http://127.0.0.1:54321' or
+-- 'http://localhost:54321').
+-- Note: The custom GUC is strictly an opt-in and never proof of DB identity.
+-- Missing, NULL, empty, whitespace-only, malformed, hosted, staging, and
+-- production project origins are all explicitly rejected.
 do $$
 declare
   v_origin text;
 begin
-  select value into v_origin from private.platform_config where key = 'storage_origin';
-  if v_origin like '%ebxsmlcukmywxjsvjuzi%'
-     and pg_catalog.current_setting('app.allow_disposable_test_run', true) is distinct from 'on' then
-    raise exception 'REFUSED: Set SET LOCAL app.allow_disposable_test_run = ''on'' only on a disposable local test DB';
+  if pg_catalog.current_setting('app.allow_disposable_test_run', true) is distinct from 'on' then
+    raise exception 'REFUSED: app.allow_disposable_test_run = ''on'' opt-in is required on a disposable local DB';
+  end if;
+
+  select value
+  into strict v_origin
+  from private.platform_config
+  where key = 'storage_origin';
+
+  if v_origin is null or char_length(v_origin) = 0 or v_origin ~ '[[:space:]]' then
+    raise exception 'REFUSED: private.platform_config storage_origin is NULL, empty, or contains whitespace';
+  end if;
+
+  if v_origin like '%ebxsmlcukmywxjsvjuzi%' then
+    raise exception 'REFUSED: Production project storage_origin is explicitly forbidden (%)', v_origin;
+  end if;
+
+  if v_origin not in (
+    'http://127.0.0.1:54321',
+    'http://localhost:54321'
+  ) then
+    raise exception 'REFUSED: Unexpected or non-local storage_origin (%)', v_origin;
   end if;
 
   update private.platform_config
   set value = 'http://127.0.0.1:54321'
   where key = 'storage_origin';
+exception
+  when no_data_found or too_many_rows then
+    raise exception 'REFUSED: Unable to read unique private.platform_config storage_origin row';
 end $$;
 
 -- Seed disposable auth users & profiles (runs as postgres inside rollback txn)
@@ -59,7 +84,8 @@ declare
   v_session_id uuid;
   v_ticket public.queue_tickets%rowtype;
   v_count integer;
-  v_sqlstate text;
+  v_rejected boolean;
+  v_err_msg text;
   v_msg text;
   v_trigger_order text[];
   v_view_cols text[];
@@ -163,14 +189,21 @@ begin
   values (v_owner_id, v_cat_id, 'Biz Three', 'biz-three-test-14ab', 'UTC')
   returning id into v_biz3_id;
 
-  -- Negative: 4th pending registration rejected with P0001
+  -- Negative: 4th pending registration rejected with P0001 (PENDING_BUSINESS_LIMIT)
+  v_rejected := false;
+  v_err_msg := null;
   begin
     insert into public.businesses (owner_id, category_id, name, slug, timezone)
     values (v_owner_id, v_cat_id, 'Biz Four', 'biz-four-test-14ab', 'UTC');
-    raise exception 'Expected PENDING_BUSINESS_LIMIT failure for 4th pending insert';
   exception when sqlstate 'P0001' then
-    null;
+    get stacked diagnostics v_err_msg = MESSAGE_TEXT;
+    v_rejected := true;
   end;
+
+  if not v_rejected or coalesce(v_err_msg, '') not like '%PENDING_BUSINESS_LIMIT%' then
+    raise exception 'Expected PENDING_BUSINESS_LIMIT (P0001) failure for 4th pending insert, got rejected=%, msg=%',
+      v_rejected, coalesce(v_err_msg, '<none>');
+  end if;
 
   -- Positive: updating description on pending #3 succeeds at 3/3 cap
   update public.businesses set description = 'Still pending' where id = v_biz3_id;
@@ -203,7 +236,10 @@ begin
       update public.businesses set logo_url = v_msg where id = v_biz_id;
       raise exception 'Malicious media URL should fail: %', v_msg;
     exception when sqlstate '22023' then
-      null;
+      get stacked diagnostics v_err_msg = MESSAGE_TEXT;
+      if v_err_msg not ilike '%Invalid business logo_url%' then
+        raise exception 'Unexpected 22023 reason for media URL %: %', v_msg, v_err_msg;
+      end if;
     end;
   end loop;
 
@@ -454,7 +490,7 @@ begin
   where id = v_ticket.id;
 
   -- P1-1: Deactivate assigned staff AFTER moving a ticket into serving; verify:
-  --   1) deactivated staff user is rejected by RLS/permission (42501)
+  --   1) deactivated staff user updates 0 rows via RLS USING filter (not found), and direct INSERT fails (42501)
   --   2) active owner completes the ticket WITHOUT modifying assigned_staff_id
   --   3) re-calling a skipped ticket still assigned to deactivated staff fails (22023) unless reassigned
   update public.queue_tickets
@@ -468,7 +504,7 @@ begin
   set local role authenticated;
   begin
     update public.queue_tickets set notes = 'Inactive staff attempt' where id = v_ticket.id;
-    -- RLS USING silently filters 0 rows on UPDATE; also verify SELECT/INSERT privileges or blocked update
+    -- RLS USING silently filters 0 rows on UPDATE for deactivated staff
     if found then
       raise exception 'Deactivated staff must not update queue_tickets';
     end if;
@@ -490,6 +526,10 @@ begin
 
   -- Switch JWT context cleanly to active owner (v_owner_id) for subsequent lifecycle tests
   perform set_config('request.jwt.claims', json_build_object('sub', v_owner_id, 'role', 'authenticated')::text, true);
+  select notes into strict v_msg from public.queue_tickets where id = v_ticket.id;
+  if v_msg is distinct from 'Waiting at front desk' then
+    raise exception 'Deactivated staff UPDATE altered notes unexpectedly: %', v_msg;
+  end if;
 
   -- Ticket already in serving assigned to now-inactive v_staff_member_id completes cleanly without altering staff attribution
   update public.queue_tickets

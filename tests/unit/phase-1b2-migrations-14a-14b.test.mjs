@@ -17,7 +17,7 @@ const MIGRATION_14A_PATH = path.join(
 );
 const MIGRATION_14B_PATH = path.join(
   ROOT,
-  "supabase/migrations/20261219202012_queue_session_and_ticket_security.sql",
+  "supabase/migrations/20261219220657_queue_session_and_ticket_security.sql",
 );
 const ISOLATED_SQL_TEST_PATH = path.join(
   ROOT,
@@ -76,7 +76,7 @@ test("Migration 14A & 14B exist, sort strictly after Migration 13, and avoid des
   );
   assert.ok(
     files.indexOf("20261219202011_business_member_and_limit_security.sql") <
-      files.indexOf("20261219202012_queue_session_and_ticket_security.sql"),
+      files.indexOf("20261219220657_queue_session_and_ticket_security.sql"),
   );
 
   for (const filePath of [MIGRATION_14A_PATH, MIGRATION_14B_PATH]) {

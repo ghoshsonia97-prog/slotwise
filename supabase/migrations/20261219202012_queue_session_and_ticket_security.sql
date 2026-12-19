@@ -95,8 +95,10 @@ begin
         using errcode = '42501';
     end if;
 
-    if v_new_status <> 'closed' or new.closed_at is distinct from old.closed_at then
-      raise exception 'Sequence maintenance cannot reopen or alter timestamps of a closed session'
+    if v_new_status <> 'closed'
+       or new.closed_at is distinct from old.closed_at
+       or (pg_catalog.to_jsonb(new) - 'last_ticket_seq') is distinct from (pg_catalog.to_jsonb(old) - 'last_ticket_seq') then
+      raise exception 'Sequence maintenance cannot modify closed queue session fields other than last_ticket_seq'
         using errcode = '42501';
     end if;
   end if;

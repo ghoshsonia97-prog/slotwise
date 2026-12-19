@@ -13,11 +13,11 @@ const MIGRATION_03_PATH = path.join(
 );
 const MIGRATION_14A_PATH = path.join(
   ROOT,
-  "supabase/migrations/20261214025514_business_member_and_limit_security.sql",
+  "supabase/migrations/20261219202011_business_member_and_limit_security.sql",
 );
 const MIGRATION_14B_PATH = path.join(
   ROOT,
-  "supabase/migrations/20261214025515_queue_session_and_ticket_security.sql",
+  "supabase/migrations/20261219202012_queue_session_and_ticket_security.sql",
 );
 const ISOLATED_SQL_TEST_PATH = path.join(
   ROOT,
@@ -72,11 +72,11 @@ test("Migration 14A & 14B exist, sort strictly after Migration 13, and avoid des
     .sort();
   assert.ok(
     files.indexOf("20261213195214_public_rate_limit_rpcs.sql") <
-      files.indexOf("20261214025514_business_member_and_limit_security.sql"),
+      files.indexOf("20261219202011_business_member_and_limit_security.sql"),
   );
   assert.ok(
-    files.indexOf("20261214025514_business_member_and_limit_security.sql") <
-      files.indexOf("20261214025515_queue_session_and_ticket_security.sql"),
+    files.indexOf("20261219202011_business_member_and_limit_security.sql") <
+      files.indexOf("20261219202012_queue_session_and_ticket_security.sql"),
   );
 
   for (const filePath of [MIGRATION_14A_PATH, MIGRATION_14B_PATH]) {
@@ -330,7 +330,8 @@ test("Migration 14B Decisions #3 & #4: triggers, terminal protection, timestamps
     /v_is_seq_maintenance boolean := current_user in \('postgres', 'supabase_admin'\)\s+and pg_catalog\.current_setting\('app\.allow_queue_seq_maintenance', true\) = 'on';/i,
   );
   assert.match(sessionBody, /if v_old_status = 'closed' then[\s\S]*if not v_is_seq_maintenance then/i);
-  assert.match(sessionBody, /v_new_status <> 'closed' or new\.closed_at is distinct from old\.closed_at/i);
+  assert.match(sessionBody, /v_new_status <> 'closed'\s+or new\.closed_at is distinct from old\.closed_at/i);
+  assert.match(sessionBody, /\(pg_catalog\.to_jsonb\(new\) - 'last_ticket_seq'\) is distinct from \(pg_catalog\.to_jsonb\(old\) - 'last_ticket_seq'\)/i);
   assert.match(sessionBody, /new\.last_ticket_seq = old\.last_ticket_seq \+ 1/i);
 
   const ticketBody = extractFunctionBody(sql, "private.enforce_queue_ticket_protection");

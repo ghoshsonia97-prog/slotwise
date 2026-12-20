@@ -418,7 +418,10 @@ export function BookingWidget({
             {confirmation.checkinToken &&
               confirmation.status !== "pending_payment" && (
                 <Button variant="outline" size="sm" asChild>
-                  <Link href={`/bookings/${confirmation.checkinToken}`}>
+                  <Link
+                    href={`/bookings/${confirmation.checkinToken}`}
+                    prefetch={false}
+                  >
                     View Booking Pass
                     <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
                   </Link>

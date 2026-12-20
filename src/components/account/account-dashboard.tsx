@@ -250,7 +250,10 @@ export function AccountDashboard({
                 {hasPass ? (
                   <div className="flex shrink-0 items-center gap-2">
                     <Button variant="outline" size="sm" asChild>
-                      <Link href={`/bookings/${apt.checkin_token}`}>
+                      <Link
+                        href={`/bookings/${apt.checkin_token}`}
+                        prefetch={false}
+                      >
                         View Booking Pass
                         <ExternalLink className="ml-1.5 h-3 w-3" />
                       </Link>

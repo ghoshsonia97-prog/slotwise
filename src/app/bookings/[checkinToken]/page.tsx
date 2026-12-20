@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { Suspense } from "react";
 import { CalendarCheck2, MapPin, Phone } from "lucide-react";
 import { SiteFooter } from "@/components/layout/site-footer";
@@ -16,17 +17,26 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { isValidBookingPassToken } from "@/lib/bookings/pass-rate-limit";
 import {
   getAppointmentStatusBadge,
   isPendingPaymentStatus,
 } from "@/lib/constants/business";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-export const metadata: Metadata = {
-  title: "Booking Pass",
-};
-
-const TOKEN_REGEX = /^[a-f0-9]{32,64}$/i;
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ checkinToken: string }>;
+}): Promise<Metadata> {
+  const { checkinToken } = await params;
+  if (!isValidBookingPassToken(checkinToken)) {
+    notFound();
+  }
+  return {
+    title: "Booking Pass",
+  };
+}
 
 function formatDateTime(iso: string, timeZone: string): string {
   try {
@@ -45,13 +55,15 @@ async function BookingPassContent({
 }: {
   params: Promise<{ checkinToken: string }>;
 }) {
+  await connection();
+
   const { checkinToken } = await params;
-  if (!TOKEN_REGEX.test(checkinToken)) {
+  if (!isValidBookingPassToken(checkinToken)) {
     notFound();
   }
 
   const admin = createSupabaseAdminClient();
-  const { data: apt } = await admin
+  const { data: apt, error: aptError } = await admin
     .from("appointments")
     .select(
       "business_id, booking_code, status, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, customer_name, notes, cancellation_reason",
@@ -59,7 +71,7 @@ async function BookingPassContent({
     .eq("checkin_token", checkinToken)
     .maybeSingle();
 
-  if (!apt || isPendingPaymentStatus(apt.status)) {
+  if (aptError || !apt || isPendingPaymentStatus(apt.status)) {
     notFound();
   }
 

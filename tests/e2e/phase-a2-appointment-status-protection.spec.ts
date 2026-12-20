@@ -408,7 +408,10 @@ test.describe("Phase A2 Database-Level Appointment Status Protection", () => {
       .eq("id", apt2!.id);
     assert.ok(suspendedStatusErr, "Status update on suspended business must fail");
 
-    await admin.from("businesses").update({ status: "active" }).eq("id", businessId);
+    await admin
+      .from("businesses")
+      .update({ status: "active", is_published: true })
+      .eq("id", businessId);
     const { error: cancelOkErr } = await ownerClient
       .from("appointments")
       .update({

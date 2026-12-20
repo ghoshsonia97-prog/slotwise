@@ -70,7 +70,7 @@ async function saveShot(
   filename: string,
 ): Promise<void> {
   const fullPath = path.join(shotsDir, filename);
-  await page.screenshot({ path: fullPath, fullPage: true });
+  await page.screenshot({ path: fullPath, fullPage: true, caret: "initial" });
   await testInfo.attach(filename, { path: fullPath, contentType: "image/png" });
 }
 

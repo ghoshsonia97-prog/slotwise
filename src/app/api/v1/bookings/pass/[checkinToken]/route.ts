@@ -1,5 +1,9 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
+import {
+  buildBookingPassIpRule,
+  isValidBookingPassToken,
+} from "@/lib/bookings/pass-rate-limit";
 import { isPendingPaymentStatus } from "@/lib/constants/business";
 import {
   enforceRateLimits,
@@ -7,13 +11,10 @@ import {
 } from "@/lib/auth/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-const TOKEN_REGEX = /^[a-f0-9]{32,64}$/i;
-
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ checkinToken: string }> },
 ) {
-  const admin = createSupabaseAdminClient();
   const { ipHash, errorResponse: ipErrorResponse } = resolveRequiredClientIp(
     request.headers,
   );
@@ -21,23 +22,16 @@ export async function GET(
     return ipErrorResponse!;
   }
 
-  const ipLimit = await enforceRateLimits(
-    [
-      {
-        bucketKey: `pass:ip-1m:${ipHash}`,
-        maxHits: 30,
-        windowSeconds: 60,
-        message: "Too many booking pass requests. Please wait a moment and try again.",
-      },
-    ],
-    { adminClient: admin },
-  );
+  const admin = createSupabaseAdminClient();
+  const ipLimit = await enforceRateLimits([buildBookingPassIpRule(ipHash)], {
+    adminClient: admin,
+  });
   if (!ipLimit.allowed && ipLimit.response) {
     return ipLimit.response;
   }
 
   const { checkinToken } = await context.params;
-  if (!TOKEN_REGEX.test(checkinToken)) {
+  if (!isValidBookingPassToken(checkinToken)) {
     return apiError("BAD_REQUEST", "Invalid booking reference token.", 400);
   }
 
@@ -63,7 +57,7 @@ export async function GET(
     .eq("id", apt.business_id)
     .maybeSingle();
 
-  return apiSuccess({
+  const response = apiSuccess({
     pass: {
       bookingCode: apt.booking_code,
       status: apt.status,
@@ -78,4 +72,6 @@ export async function GET(
       business: business ?? null,
     },
   });
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
 }

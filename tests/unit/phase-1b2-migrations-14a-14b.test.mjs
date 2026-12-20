@@ -9,7 +9,7 @@ import test from "node:test";
 const ROOT = process.cwd();
 const MIGRATION_03_PATH = path.join(
   ROOT,
-  "supabase/migrations/20261212153003_private_helpers_and_triggers.sql",
+  "supabase/migrations/20261212101012_private_helpers_and_triggers.sql",
 );
 const MIGRATION_14A_PATH = path.join(
   ROOT,

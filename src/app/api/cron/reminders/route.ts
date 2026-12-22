@@ -3,7 +3,10 @@ import { connection } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { verifyCronRequest } from "@/lib/auth/cron";
 import { cleanupExpiredRateLimitsSafely } from "@/lib/auth/rate-limit";
+import { expireUnpaidAppointmentsSafely } from "@/lib/payments/checkout-service";
+import { asPaymentAdminBridge } from "@/lib/payments/types";
 import { runAppointmentReminderJob } from "@/lib/notifications/reminders";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 async function handleRemindersCron(request: NextRequest) {
   await connection();
@@ -11,11 +14,18 @@ async function handleRemindersCron(request: NextRequest) {
   if (authError) return authError;
 
   try {
-    const [summary, rateLimitBucketsPurged] = await Promise.all([
-      runAppointmentReminderJob({ processOutbox: true }),
-      cleanupExpiredRateLimitsSafely(),
-    ]);
-    return apiSuccess({ ...summary, rateLimitBucketsPurged });
+    const admin = asPaymentAdminBridge(createSupabaseAdminClient());
+    const [summary, rateLimitBucketsPurged, expiredPaymentHoldsReleased] =
+      await Promise.all([
+        runAppointmentReminderJob({ processOutbox: true }),
+        cleanupExpiredRateLimitsSafely(),
+        expireUnpaidAppointmentsSafely(admin),
+      ]);
+    return apiSuccess({
+      ...summary,
+      rateLimitBucketsPurged,
+      expiredPaymentHoldsReleased,
+    });
   } catch (err) {
     console.error("[cron/reminders] Failed:", err);
     return apiError(

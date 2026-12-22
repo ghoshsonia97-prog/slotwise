@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
+import { VISIBLE_APPOINTMENT_STATUSES } from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 
 export async function GET(
@@ -36,7 +37,8 @@ export async function GET(
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id),
+      .eq("business_id", business.id)
+      .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })

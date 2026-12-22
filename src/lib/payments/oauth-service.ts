@@ -1,0 +1,342 @@
+import {
+  createSignedOAuthState,
+  decryptSecretToken,
+  encryptSecretToken,
+  verifySignedOAuthState,
+} from "@/lib/payments/crypto";
+import {
+  buildPartnerAuthorizeUrl,
+  exchangeOAuthCode,
+  refreshOAuthToken,
+  revokeOAuthToken,
+} from "@/lib/payments/razorpay-partner";
+import {
+  asPaymentAdminBridge,
+  type BusinessPaymentAccountRow,
+  type PaymentAdminBridge,
+} from "@/lib/payments/types";
+import { getRazorpayPartnerConfig } from "@/schemas/server-env";
+
+const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+
+export function initiateBusinessRazorpayOAuth(params: {
+  businessId: string;
+  userId: string;
+  returnTo?: string;
+}): { authorizeUrl: string } {
+  const cfg = getRazorpayPartnerConfig();
+  const state = createSignedOAuthState(
+    {
+      businessId: params.businessId,
+      userId: params.userId,
+      returnTo: params.returnTo ?? `/dashboard/${params.businessId}/settings`,
+    },
+    cfg.oauthStateSecret,
+  );
+  const authorizeUrl = buildPartnerAuthorizeUrl({
+    clientId: cfg.clientId,
+    redirectUri: cfg.oauthRedirectUri,
+    state,
+    scope: "read_write",
+  });
+  return { authorizeUrl };
+}
+
+export async function completeBusinessRazorpayOAuthCallback(
+  params: {
+    code: string;
+    state: string;
+    authenticatedUserId: string;
+  },
+  adminClient: PaymentAdminBridge,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{
+  businessId: string;
+  returnTo: string;
+  razorpayAccountId: string | null;
+}> {
+  const cfg = getRazorpayPartnerConfig();
+  const parsedState = verifySignedOAuthState(
+    params.state,
+    cfg.oauthStateSecret,
+    { expectedUserId: params.authenticatedUserId },
+  );
+
+  const { data: ownership, error: ownerErr } = await adminClient
+    .from("business_members")
+    .select("id, role, is_active")
+    .eq("business_id", parsedState.businessId)
+    .eq("user_id", params.authenticatedUserId)
+    .eq("is_active", true)
+    .maybeSingle();
+
+  if (ownerErr || !ownership || ownership.role !== "owner") {
+    throw new Error(
+      "OAUTH_FORBIDDEN: Only an active business owner can connect a Razorpay account.",
+    );
+  }
+
+  const tokens = await exchangeOAuthCode(
+    {
+      clientId: cfg.clientId,
+      clientSecret: cfg.clientSecret,
+      redirectUri: cfg.oauthRedirectUri,
+      code: params.code,
+    },
+    fetchImpl,
+  );
+
+  if (!tokens.access_token || !tokens.public_token) {
+    throw new Error(
+      "OAUTH_TOKEN_INVALID: Razorpay response omitted access_token or public_token.",
+    );
+  }
+
+  const now = Date.now();
+  const expiresAt = tokens.expires_in
+    ? new Date(now + tokens.expires_in * 1000).toISOString()
+    : null;
+  const accessEncrypted = encryptSecretToken(
+    tokens.access_token,
+    cfg.tokenEncryptionKey,
+    parsedState.businessId,
+  );
+  const refreshEncrypted = tokens.refresh_token
+    ? encryptSecretToken(
+        tokens.refresh_token,
+        cfg.tokenEncryptionKey,
+        parsedState.businessId,
+      )
+    : null;
+
+  const scopes = tokens.scope
+    ? tokens.scope.split(/[\s,]+/).filter(Boolean)
+    : ["read_write"];
+  const isLiveMode = tokens.public_token.startsWith("rzp_live_");
+
+  const { error: upsertErr } = await adminClient
+    .from("business_payment_accounts")
+    .upsert(
+      {
+        business_id: parsedState.businessId,
+        provider: "razorpay",
+        connection_status: "connected",
+        razorpay_account_id: tokens.razorpay_account_id ?? null,
+        public_token: tokens.public_token,
+        access_token_encrypted: accessEncrypted,
+        refresh_token_encrypted: refreshEncrypted,
+        token_expires_at: expiresAt,
+        scopes,
+        is_live_mode: isLiveMode,
+        connected_by: params.authenticatedUserId,
+        connected_at: new Date(now).toISOString(),
+        revoked_at: null,
+        last_error: null,
+      },
+      { onConflict: "business_id" },
+    );
+
+  if (upsertErr) {
+    throw new Error(
+      `OAUTH_PERSIST_FAILED: Unable to store merchant payment connection (${upsertErr.message}).`,
+    );
+  }
+
+  await adminClient.from("audit_logs").insert({
+    business_id: parsedState.businessId,
+    actor_id: params.authenticatedUserId,
+    action: "payment.merchant_connected",
+    target_type: "business_payment_account",
+    target_id: parsedState.businessId,
+    metadata: {
+      provider: "razorpay",
+      razorpayAccountId: tokens.razorpay_account_id ?? null,
+      isLiveMode,
+      scopes,
+    },
+  });
+
+  return {
+    businessId: parsedState.businessId,
+    returnTo: parsedState.returnTo,
+    razorpayAccountId: tokens.razorpay_account_id ?? null,
+  };
+}
+
+export async function getValidMerchantCredentials(
+  params: { businessId: string; paymentAccountId?: string },
+  adminClient: PaymentAdminBridge,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{
+  account: BusinessPaymentAccountRow;
+  accessToken: string;
+  publicToken: string;
+}> {
+  const cfg = getRazorpayPartnerConfig();
+  let query = adminClient
+    .from("business_payment_accounts")
+    .select("*")
+    .eq("business_id", params.businessId)
+    .eq("connection_status", "connected");
+
+  if (params.paymentAccountId) {
+    query = query.eq("id", params.paymentAccountId);
+  }
+
+  const { data: account, error } = await query.maybeSingle();
+  const row = account as BusinessPaymentAccountRow | null;
+  if (
+    error ||
+    !row ||
+    !row.access_token_encrypted ||
+    !row.public_token
+  ) {
+    throw new Error(
+      "PAYMENT_ACCOUNT_NOT_CONNECTED: Active Razorpay merchant connection not found.",
+    );
+  }
+
+  const expiresMs = row.token_expires_at
+    ? new Date(row.token_expires_at).getTime()
+    : Number.POSITIVE_INFINITY;
+  const needsRefresh =
+    Number.isFinite(expiresMs) && expiresMs <= Date.now() + TOKEN_REFRESH_BUFFER_MS;
+
+  if (!needsRefresh) {
+    return {
+      account: row,
+      accessToken: decryptSecretToken(
+        row.access_token_encrypted,
+        cfg.tokenEncryptionKey,
+        row.business_id,
+      ),
+      publicToken: row.public_token,
+    };
+  }
+
+  if (!row.refresh_token_encrypted) {
+    await adminClient
+      .from("business_payment_accounts")
+      .update({
+        connection_status: "error",
+        last_error: "OAuth access token expired and no refresh token is stored.",
+      })
+      .eq("id", row.id);
+    throw new Error(
+      "PAYMENT_TOKEN_EXPIRED: Merchant must reconnect Razorpay account.",
+    );
+  }
+
+  const refreshPlain = decryptSecretToken(
+    row.refresh_token_encrypted,
+    cfg.tokenEncryptionKey,
+    row.business_id,
+  );
+  const refreshed = await refreshOAuthToken(
+    {
+      clientId: cfg.clientId,
+      clientSecret: cfg.clientSecret,
+      refreshToken: refreshPlain,
+    },
+    fetchImpl,
+  );
+
+  const nextAccessEnc = encryptSecretToken(
+    refreshed.access_token,
+    cfg.tokenEncryptionKey,
+    row.business_id,
+  );
+  const nextRefreshEnc = refreshed.refresh_token
+    ? encryptSecretToken(
+        refreshed.refresh_token,
+        cfg.tokenEncryptionKey,
+        row.business_id,
+      )
+    : row.refresh_token_encrypted;
+  const nextPublicToken = refreshed.public_token ?? row.public_token;
+  const nextExpiresAt = refreshed.expires_in
+    ? new Date(Date.now() + refreshed.expires_in * 1000).toISOString()
+    : row.token_expires_at;
+
+  await adminClient
+    .from("business_payment_accounts")
+    .update({
+      public_token: nextPublicToken,
+      access_token_encrypted: nextAccessEnc,
+      refresh_token_encrypted: nextRefreshEnc,
+      token_expires_at: nextExpiresAt,
+      last_error: null,
+    })
+    .eq("id", row.id);
+
+  return {
+    account: {
+      ...row,
+      public_token: nextPublicToken,
+      token_expires_at: nextExpiresAt,
+    },
+    accessToken: refreshed.access_token,
+    publicToken: nextPublicToken,
+  };
+}
+
+export async function disconnectBusinessRazorpayAccount(
+  params: { businessId: string; actorId: string },
+  adminClient: PaymentAdminBridge,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const cfg = getRazorpayPartnerConfig();
+  const { data } = await adminClient
+    .from("business_payment_accounts")
+    .select("*")
+    .eq("business_id", params.businessId)
+    .maybeSingle();
+
+  const row = data as BusinessPaymentAccountRow | null;
+  if (!row) return;
+
+  if (row.access_token_encrypted) {
+    try {
+      const accessPlain = decryptSecretToken(
+        row.access_token_encrypted,
+        cfg.tokenEncryptionKey,
+        row.business_id,
+      );
+      await revokeOAuthToken(
+        {
+          clientId: cfg.clientId,
+          clientSecret: cfg.clientSecret,
+          token: accessPlain,
+          tokenTypeHint: "access_token",
+        },
+        fetchImpl,
+      );
+    } catch (err) {
+      console.error("[payments/oauth] Token revocation warning:", err);
+    }
+  }
+
+  await adminClient
+    .from("business_payment_accounts")
+    .update({
+      connection_status: "disconnected",
+      public_token: null,
+      access_token_encrypted: null,
+      refresh_token_encrypted: null,
+      token_expires_at: null,
+      revoked_at: new Date().toISOString(),
+      last_error: null,
+    })
+    .eq("id", row.id);
+
+  await adminClient.from("audit_logs").insert({
+    business_id: params.businessId,
+    actor_id: params.actorId,
+    action: "payment.merchant_disconnected",
+    target_type: "business_payment_account",
+    target_id: row.id,
+    metadata: { razorpayAccountId: row.razorpay_account_id },
+  });
+}
+
+export { asPaymentAdminBridge };

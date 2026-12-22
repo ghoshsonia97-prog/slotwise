@@ -3,6 +3,10 @@ import { Suspense } from "react";
 import { BusinessOverview } from "@/components/dashboard/business-overview";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { requireBusinessAccessPage } from "@/lib/auth/guards";
+import {
+  isVisibleDashboardAppointment,
+  VISIBLE_APPOINTMENT_STATUSES,
+} from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 import {
   addDaysToIsoDate,
@@ -63,11 +67,13 @@ async function BusinessOverviewContent({
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id),
+      .eq("business_id", business.id)
+      .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
       .eq("business_id", business.id)
+      .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
       .gte("start_at", todayStartIso)
       .lt("start_at", todayEndIso),
     supabase
@@ -130,6 +136,7 @@ async function BusinessOverviewContent({
     dayBuckets.set(d, { active: 0, completed: 0, cancelled: 0 });
   }
   for (const row of recentChartRes.data ?? []) {
+    if (!isVisibleDashboardAppointment(row)) continue;
     const localDate = getLocalIsoDate(
       business.timezone,
       new Date(row.start_at),

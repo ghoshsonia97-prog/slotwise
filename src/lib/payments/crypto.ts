@@ -1,0 +1,225 @@
+import crypto from "node:crypto";
+
+const AES_GCM_VERSION = "v1";
+const AES_GCM_IV_BYTES = 12;
+const DEFAULT_STATE_TTL_MS = 10 * 60 * 1000;
+
+export interface SignedOAuthStatePayload {
+  businessId: string;
+  userId: string;
+  returnTo: string;
+  nonce: string;
+  iat: number;
+  exp: number;
+}
+
+/**
+ * Decodes a 32-byte symmetric key from 64 hex characters or 44-char base64.
+ */
+export function parseAes256Key(keyMaterial: string): Buffer {
+  const trimmed = keyMaterial.trim();
+  if (/^[a-fA-F0-9]{64}$/.test(trimmed)) {
+    return Buffer.from(trimmed, "hex");
+  }
+  const b64 = Buffer.from(trimmed, "base64");
+  if (b64.length === 32) {
+    return b64;
+  }
+  throw new Error(
+    "Invalid AES-256 encryption key: expected 64 hex characters or 32-byte base64.",
+  );
+}
+
+/**
+ * Encrypts sensitive merchant OAuth tokens using AES-256-GCM with optional AAD
+ * (such as businessId) to prevent cross-tenant ciphertext transplantation.
+ */
+export function encryptSecretToken(
+  plaintext: string,
+  keyMaterial: string,
+  aad?: string,
+): string {
+  if (!plaintext) {
+    throw new Error("Cannot encrypt an empty secret token.");
+  }
+  const key = parseAes256Key(keyMaterial);
+  const iv = crypto.randomBytes(AES_GCM_IV_BYTES);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  if (aad) {
+    cipher.setAAD(Buffer.from(aad, "utf8"));
+  }
+  const ciphertext = Buffer.concat([
+    cipher.update(plaintext, "utf8"),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return [
+    AES_GCM_VERSION,
+    iv.toString("base64url"),
+    tag.toString("base64url"),
+    ciphertext.toString("base64url"),
+  ].join(":");
+}
+
+export function decryptSecretToken(
+  encoded: string,
+  keyMaterial: string,
+  aad?: string,
+): string {
+  const parts = encoded.split(":");
+  if (parts.length !== 4 || parts[0] !== AES_GCM_VERSION) {
+    throw new Error("Unsupported or malformed encrypted token payload.");
+  }
+  const key = parseAes256Key(keyMaterial);
+  const iv = Buffer.from(parts[1], "base64url");
+  const tag = Buffer.from(parts[2], "base64url");
+  const ciphertext = Buffer.from(parts[3], "base64url");
+
+  if (iv.length !== AES_GCM_IV_BYTES || tag.length !== 16) {
+    throw new Error("Corrupted AES-GCM metadata on encrypted token.");
+  }
+
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  if (aad) {
+    decipher.setAAD(Buffer.from(aad, "utf8"));
+  }
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return plain.toString("utf8");
+}
+
+function signHmacSha256Hex(message: string, secret: string): string {
+  return crypto.createHmac("sha256", secret).update(message, "utf8").digest("hex");
+}
+
+function timingSafeHexEqual(expectedHex: string, actualHex: string): boolean {
+  const normalizedActual = actualHex.trim().toLowerCase();
+  const normalizedExpected = expectedHex.trim().toLowerCase();
+  if (
+    !/^[a-f0-9]+$/.test(normalizedActual) ||
+    normalizedActual.length !== normalizedExpected.length
+  ) {
+    return false;
+  }
+  return crypto.timingSafeEqual(
+    Buffer.from(normalizedExpected, "utf8"),
+    Buffer.from(normalizedActual, "utf8"),
+  );
+}
+
+/**
+ * Creates a stateless CSRF/Origin-bound HMAC-signed OAuth state token.
+ */
+export function createSignedOAuthState(
+  input: {
+    businessId: string;
+    userId: string;
+    returnTo: string;
+    nowMs?: number;
+    ttlMs?: number;
+  },
+  secret: string,
+): string {
+  if (!secret || secret.length < 16) {
+    throw new Error("OAuth state secret must be at least 16 characters.");
+  }
+  const nowMs = input.nowMs ?? Date.now();
+  const ttlMs = input.ttlMs ?? DEFAULT_STATE_TTL_MS;
+  const safeReturnTo =
+    input.returnTo.startsWith("/") && !input.returnTo.startsWith("//")
+      ? input.returnTo
+      : `/dashboard/${input.businessId}/settings`;
+
+  const payload: SignedOAuthStatePayload = {
+    businessId: input.businessId,
+    userId: input.userId,
+    returnTo: safeReturnTo,
+    nonce: crypto.randomBytes(16).toString("base64url"),
+    iat: nowMs,
+    exp: nowMs + ttlMs,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString(
+    "base64url",
+  );
+  const sig = signHmacSha256Hex(encodedPayload, secret);
+  return `${encodedPayload}.${sig}`;
+}
+
+export function verifySignedOAuthState(
+  stateToken: string,
+  secret: string,
+  options?: { expectedUserId?: string; nowMs?: number },
+): SignedOAuthStatePayload {
+  const dotIdx = stateToken.lastIndexOf(".");
+  if (dotIdx <= 0) {
+    throw new Error("OAUTH_STATE_INVALID: Malformed state parameter.");
+  }
+  const encodedPayload = stateToken.slice(0, dotIdx);
+  const providedSig = stateToken.slice(dotIdx + 1);
+  const expectedSig = signHmacSha256Hex(encodedPayload, secret);
+
+  if (!timingSafeHexEqual(expectedSig, providedSig)) {
+    throw new Error("OAUTH_STATE_INVALID: Signature mismatch.");
+  }
+
+  let parsed: SignedOAuthStatePayload;
+  try {
+    parsed = JSON.parse(
+      Buffer.from(encodedPayload, "base64url").toString("utf8"),
+    ) as SignedOAuthStatePayload;
+  } catch {
+    throw new Error("OAUTH_STATE_INVALID: Unparseable payload.");
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  if (
+    !parsed.businessId ||
+    !parsed.userId ||
+    !parsed.nonce ||
+    typeof parsed.exp !== "number" ||
+    nowMs > parsed.exp
+  ) {
+    throw new Error("OAUTH_STATE_EXPIRED: OAuth authorization session expired.");
+  }
+
+  if (options?.expectedUserId && parsed.userId !== options.expectedUserId) {
+    throw new Error("OAUTH_STATE_USER_MISMATCH: Session owner mismatch.");
+  }
+
+  return parsed;
+}
+
+/**
+ * Verifies Razorpay webhook X-Razorpay-Signature against exact raw request body.
+ */
+export function verifyRazorpayWebhookSignature(
+  rawBody: string,
+  signatureHeader: string | null | undefined,
+  webhookSecret: string,
+): boolean {
+  if (!signatureHeader || !webhookSecret) {
+    return false;
+  }
+  const expected = signHmacSha256Hex(rawBody, webhookSecret);
+  return timingSafeHexEqual(expected, signatureHeader);
+}
+
+/**
+ * Verifies Razorpay Checkout signature (HMAC-SHA256 of `${orderId}|${paymentId}`).
+ */
+export function verifyRazorpayCheckoutSignature(
+  orderId: string,
+  paymentId: string,
+  signature: string,
+  signingSecret: string,
+): boolean {
+  if (!orderId || !paymentId || !signature || !signingSecret) {
+    return false;
+  }
+  const expected = signHmacSha256Hex(`${orderId}|${paymentId}`, signingSecret);
+  return timingSafeHexEqual(expected, signature);
+}
+
+export function computeSha256Hex(rawBody: string): string {
+  return crypto.createHash("sha256").update(rawBody, "utf8").digest("hex");
+}

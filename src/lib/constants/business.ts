@@ -157,3 +157,120 @@ export const UPCOMING_APPOINTMENT_STATUSES: readonly AppointmentStatus[] = [
   "checked_in",
   "in_progress",
 ];
+
+export type PaymentOrderLifecycleStatus =
+  | "creating_order"
+  | "created"
+  | "captured"
+  | "failed"
+  | "expired"
+  | "amount_mismatch"
+  | "late_payment_refund_required"
+  | "cancelled";
+
+export type PaymentRefundLifecycleStatus =
+  | "none"
+  | "refund_required"
+  | "refund_requested"
+  | "refund_pending"
+  | "refund_partially_processed"
+  | "refund_processed"
+  | "refund_failed";
+
+export const PAYMENT_ORDER_STATUS_BADGE: Record<
+  PaymentOrderLifecycleStatus,
+  { label: string; className: string }
+> = {
+  creating_order: {
+    label: "Initializing",
+    className: "bg-slate-100 text-slate-700 border-slate-200",
+  },
+  created: {
+    label: "Awaiting Checkout",
+    className: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+  captured: {
+    label: "Paid",
+    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  failed: {
+    label: "Payment Failed",
+    className: "bg-red-50 text-red-700 border-red-200",
+  },
+  expired: {
+    label: "Expired",
+    className: "bg-muted text-muted-foreground border-border",
+  },
+  amount_mismatch: {
+    label: "Amount Mismatch",
+    className: "bg-red-50 text-red-800 border-red-300",
+  },
+  late_payment_refund_required: {
+    label: "Late Capture (Refund)",
+    className: "bg-amber-50 text-amber-900 border-amber-300",
+  },
+  cancelled: {
+    label: "Cancelled",
+    className: "bg-muted text-muted-foreground border-border",
+  },
+};
+
+export const PAYMENT_REFUND_STATUS_BADGE: Record<
+  PaymentRefundLifecycleStatus,
+  { label: string; className: string }
+> = {
+  none: {
+    label: "Not Refunded",
+    className: "bg-muted text-muted-foreground border-border",
+  },
+  refund_required: {
+    label: "Refund Required",
+    className: "bg-amber-50 text-amber-900 border-amber-300",
+  },
+  refund_requested: {
+    label: "Refund Requested",
+    className: "bg-sky-50 text-sky-700 border-sky-200",
+  },
+  refund_pending: {
+    label: "Refund Pending",
+    className: "bg-sky-50 text-sky-700 border-sky-200",
+  },
+  refund_partially_processed: {
+    label: "Partially Refunded",
+    className: "bg-indigo-50 text-indigo-700 border-indigo-200",
+  },
+  refund_processed: {
+    label: "Refunded",
+    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  refund_failed: {
+    label: "Refund Failed",
+    className: "bg-red-50 text-red-700 border-red-200",
+  },
+};
+
+export function getPaymentOrderStatusBadge(status: string): {
+  label: string;
+  className: string;
+} {
+  if (Object.prototype.hasOwnProperty.call(PAYMENT_ORDER_STATUS_BADGE, status)) {
+    return PAYMENT_ORDER_STATUS_BADGE[status as PaymentOrderLifecycleStatus];
+  }
+  return {
+    label: status.replace(/_/g, " "),
+    className: "bg-muted text-muted-foreground border-border",
+  };
+}
+
+export function getPaymentRefundStatusBadge(status: string): {
+  label: string;
+  className: string;
+} {
+  if (Object.prototype.hasOwnProperty.call(PAYMENT_REFUND_STATUS_BADGE, status)) {
+    return PAYMENT_REFUND_STATUS_BADGE[status as PaymentRefundLifecycleStatus];
+  }
+  return {
+    label: status.replace(/_/g, " "),
+    className: "bg-muted text-muted-foreground border-border",
+  };
+}

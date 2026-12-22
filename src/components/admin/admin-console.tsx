@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Building2, Loader2, Search, ShieldCheck } from "lucide-react";
+import { AdminPaymentsTab } from "@/components/admin/admin-payments-tab";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -344,6 +345,7 @@ export function AdminConsole() {
         <TabsList>
           <TabsTrigger value="businesses">Businesses</TabsTrigger>
           <TabsTrigger value="categories">Categories</TabsTrigger>
+          <TabsTrigger value="payments">Payments</TabsTrigger>
           <TabsTrigger value="audit">Audit Logs</TabsTrigger>
         </TabsList>
 
@@ -740,6 +742,10 @@ export function AdminConsole() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        <TabsContent value="payments">
+          <AdminPaymentsTab />
         </TabsContent>
 
         <TabsContent value="audit">

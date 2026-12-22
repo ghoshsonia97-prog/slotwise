@@ -1,0 +1,53 @@
+import type { NextRequest } from "next/server";
+import { apiError, apiSuccess } from "@/lib/api-response";
+import { asPaymentAdminBridge } from "@/lib/payments/types";
+import { processRazorpayWebhook } from "@/lib/payments/webhook-service";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { ensureRazorpayPaymentsEnabledResponse } from "@/app/api/v1/payments/feature";
+
+export async function POST(request: NextRequest) {
+  const disabledRes = ensureRazorpayPaymentsEnabledResponse();
+  if (disabledRes) return disabledRes;
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return apiError("BAD_REQUEST", "Unable to read raw webhook payload.", 400);
+  }
+
+  if (!rawBody) {
+    return apiError("BAD_REQUEST", "Empty webhook body.", 400);
+  }
+
+  const signatureHeader = request.headers.get("x-razorpay-signature");
+  const eventIdHeader = request.headers.get("x-razorpay-event-id");
+
+  try {
+    const admin = asPaymentAdminBridge(createSupabaseAdminClient());
+    const result = await processRazorpayWebhook({
+      rawBody,
+      signatureHeader,
+      eventIdHeader,
+      adminClient: admin,
+    });
+
+    if (result.httpStatus === 401) {
+      return apiError("UNAUTHORIZED", "Invalid Razorpay webhook signature.", 401);
+    }
+    if (result.httpStatus === 400) {
+      return apiError("BAD_REQUEST", `Invalid webhook request (${result.outcome}).`, 400);
+    }
+    if (result.httpStatus === 409) {
+      return apiError("POLICY_VIOLATION", "Webhook event ID conflict with differing payload digest.", 409);
+    }
+
+    return apiSuccess(
+      { outcome: result.outcome, deduplicated: Boolean(result.deduplicated) },
+      result.httpStatus,
+    );
+  } catch (err) {
+    console.error("[webhooks/razorpay] Processing failed:", err);
+    return apiError("INTERNAL_ERROR", "Webhook processing failed.", 500);
+  }
+}

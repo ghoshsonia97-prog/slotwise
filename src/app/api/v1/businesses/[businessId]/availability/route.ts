@@ -9,6 +9,9 @@ import {
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
 import {
+  isActiveSlotBlockingAppointment,
+} from "@/lib/bookings/visibility";
+import {
   computeAvailableSlots,
   getDayOfWeekFromIsoDate,
   getLocalDayUtcBounds,
@@ -164,6 +167,28 @@ export async function GET(
 
   // Server-only non-PII read of occupied intervals & staff eligibility
   // (customer PII and other bookings are never returned to the client).
+  // Uses payment-aware query with 42703 fallback when payment_expires_at is absent (pre-12B).
+  const fetchAppointmentsRes = async () => {
+    const withPayment = await admin
+      .from("appointments")
+      .select("staff_id, blocked_start_at, blocked_end_at, status, payment_expires_at" as "*")
+      .eq("business_id", business.id)
+      .not("status", "in", "(completed,cancelled,no_show)")
+      .lt("blocked_start_at", endIso)
+      .gt("blocked_end_at", startIso);
+
+    if (withPayment.error?.code === "42703") {
+      return admin
+        .from("appointments")
+        .select("staff_id, blocked_start_at, blocked_end_at, status")
+        .eq("business_id", business.id)
+        .in("status", ["pending", "confirmed", "checked_in", "in_progress"])
+        .lt("blocked_start_at", endIso)
+        .gt("blocked_end_at", startIso);
+    }
+    return withPayment;
+  };
+
   const [staffSvcRes, allSchedulesRes, timeOffRes, appointmentsRes] =
     await Promise.all([
       admin
@@ -181,13 +206,7 @@ export async function GET(
         .eq("business_id", business.id)
         .lt("start_at", endIso)
         .gt("end_at", startIso),
-      admin
-        .from("appointments")
-        .select("staff_id, blocked_start_at, blocked_end_at")
-        .eq("business_id", business.id)
-        .in("status", ["pending", "confirmed", "checked_in", "in_progress"])
-        .lt("blocked_start_at", endIso)
-        .gt("blocked_end_at", startIso),
+      fetchAppointmentsRes(),
     ]);
 
   if (
@@ -208,6 +227,17 @@ export async function GET(
   const staffSchedulesForDay = allSchedules.filter(
     (s) => s.day_of_week === dayOfWeek,
   );
+
+  const nowMs = Date.now();
+  const blockingAppointments = (
+    (appointmentsRes.data ?? []) as unknown as Array<{
+      staff_id: string;
+      blocked_start_at: string;
+      blocked_end_at: string;
+      status: string;
+      payment_expires_at?: string | null;
+    }>
+  ).filter((apt) => isActiveSlotBlockingAppointment(apt, nowMs));
 
   const slots = computeAvailableSlots({
     date,
@@ -231,7 +261,7 @@ export async function GET(
     staffSchedulesForDay,
     staffIdsWithAnySchedule,
     staffTimeOff: timeOffRes.data ?? [],
-    existingAppointments: appointmentsRes.data ?? [],
+    existingAppointments: blockingAppointments,
     staffIdFilter: staffId ?? null,
   });
 

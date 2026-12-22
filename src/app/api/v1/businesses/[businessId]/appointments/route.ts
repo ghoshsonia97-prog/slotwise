@@ -1,6 +1,10 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
+import {
+  isVisibleDashboardAppointment,
+  VISIBLE_APPOINTMENT_STATUSES,
+} from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 import { getLocalDayUtcBounds } from "@/lib/domain/availability";
 import { isoDateSchema } from "@/schemas/common";
@@ -69,7 +73,9 @@ export async function GET(
       .eq("status", "no_show")
       .order("start_at", { ascending: false });
   } else {
-    listQuery = listQuery.order("start_at", { ascending: false });
+    listQuery = listQuery
+      .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+      .order("start_at", { ascending: false });
   }
 
   const [
@@ -84,7 +90,8 @@ export async function GET(
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id),
+      .eq("business_id", business.id)
+      .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
@@ -120,7 +127,9 @@ export async function GET(
   }
 
   return apiSuccess({
-    appointments: listRes.data ?? [],
+    appointments: (listRes.data ?? []).filter((apt) =>
+      isVisibleDashboardAppointment(apt),
+    ),
     stats: {
       totalAppointments: totalRes.count ?? 0,
       upcomingAppointments: upcomingRes.count ?? 0,

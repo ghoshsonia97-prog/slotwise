@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { BusinessSettingsForm } from "@/components/dashboard/business-settings-form";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
+import { RazorpayPaymentsPanel } from "@/components/dashboard/razorpay-payments-panel";
 import { requireBusinessAccessPage } from "@/lib/auth/guards";
 
 export const metadata: Metadata = {
@@ -31,11 +32,18 @@ async function BusinessSettingsContent({
       membership={ctx.membership}
       memberships={ctx.memberships}
     >
-      <BusinessSettingsForm
-        business={ctx.business}
-        categories={categories ?? []}
-        isOwner={ctx.membership.role === "owner"}
-      />
+      <div className="space-y-6">
+        <BusinessSettingsForm
+          business={ctx.business}
+          categories={categories ?? []}
+          isOwner={ctx.membership.role === "owner"}
+        />
+        <RazorpayPaymentsPanel
+          businessId={ctx.business.id}
+          businessStatus={ctx.business.status}
+          isOwner={ctx.membership.role === "owner"}
+        />
+      </div>
     </DashboardShell>
   );
 }

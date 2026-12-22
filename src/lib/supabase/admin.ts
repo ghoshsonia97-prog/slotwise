@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
-import { getPublicEnv, getServerEnv } from "@/schemas/env";
+import { getPublicEnv } from "@/schemas/env";
+import { getServerEnv } from "@/schemas/server-env";
 import type { Database } from "@/types/database";
 
 /**

@@ -25,6 +25,15 @@ export async function GET(
 
   const filter = request.nextUrl.searchParams.get("filter") ?? "all";
   const dateParam = request.nextUrl.searchParams.get("date");
+  const rawPage = Number(request.nextUrl.searchParams.get("page") ?? "1");
+  const rawPageSize = Number(request.nextUrl.searchParams.get("pageSize") ?? "25");
+  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const pageSize =
+    Number.isInteger(rawPageSize) && rawPageSize >= 1 && rawPageSize <= 100
+      ? rawPageSize
+      : 25;
+  const fromIndex = (page - 1) * pageSize;
+  const toIndex = fromIndex + pageSize - 1;
 
   if (dateParam) {
     const validDate = isoDateSchema.safeParse(dateParam);
@@ -41,7 +50,7 @@ export async function GET(
     eq: (col: string, val: string) => T;
     in: (col: string, vals: readonly string[]) => T;
     order: (col: string, opts: { ascending: boolean }) => T;
-    limit: (n: number) => T;
+    range: (from: number, to: number) => T;
   }>(
     initialQuery: T,
   ) => {
@@ -60,43 +69,43 @@ export async function GET(
         .in("status", [...UPCOMING_APPOINTMENT_STATUSES])
         .gte("start_at", nowIso)
         .order("start_at", { ascending: true })
-        .limit(100);
+        .range(fromIndex, toIndex);
     }
     if (filter === "pending") {
       return query
         .eq("status", "pending")
         .order("start_at", { ascending: true })
-        .limit(100);
+        .range(fromIndex, toIndex);
     }
     if (filter === "confirmed") {
       return query
         .eq("status", "confirmed")
         .order("start_at", { ascending: true })
-        .limit(100);
+        .range(fromIndex, toIndex);
     }
     if (filter === "completed") {
       return query
         .eq("status", "completed")
         .order("start_at", { ascending: false })
-        .limit(100);
+        .range(fromIndex, toIndex);
     }
     if (filter === "cancelled") {
       return query
         .eq("status", "cancelled")
         .order("start_at", { ascending: false })
-        .limit(100);
+        .range(fromIndex, toIndex);
     }
     if (filter === "no_show") {
       return query
         .eq("status", "no_show")
         .order("start_at", { ascending: false })
-        .limit(100);
+        .range(fromIndex, toIndex);
     }
 
     return query
       .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
       .order("start_at", { ascending: false })
-      .limit(100);
+      .range(fromIndex, toIndex);
   };
 
   const [
@@ -113,7 +122,8 @@ export async function GET(
           supabase
             .from("appointments")
             .select(
-              "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at, checkin_token, payment_required" as "*",
+              "id, service_id, staff_id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at, checkin_token, payment_required" as "*",
+              { count: "exact" },
             )
             .eq("business_id", business.id)
             .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
@@ -123,7 +133,8 @@ export async function GET(
           supabase
             .from("appointments")
             .select(
-              "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at",
+              "id, service_id, staff_id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at",
+              { count: "exact" },
             )
             .eq("business_id", business.id),
         ),
@@ -187,6 +198,11 @@ export async function GET(
     return apiError("INTERNAL_ERROR", "Unable to load appointments.", 500);
   }
 
+  const listCount =
+    typeof listRes.count === "number"
+      ? listRes.count
+      : (listRes.data ?? []).length;
+
   return apiSuccess({
     appointments: (listRes.data ?? []).filter((apt) =>
       isVisibleDashboardAppointment(apt),
@@ -197,6 +213,12 @@ export async function GET(
       pendingAppointments: pendingRes.count ?? 0,
       completedAppointments: completedRes.count ?? 0,
       cancelledAppointments: cancelledRes.count ?? 0,
+    },
+    pagination: {
+      page,
+      pageSize,
+      totalCount: listCount,
+      totalPages: Math.max(1, Math.ceil(listCount / pageSize)),
     },
   });
 }

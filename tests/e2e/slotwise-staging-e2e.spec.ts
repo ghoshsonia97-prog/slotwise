@@ -15,6 +15,12 @@ const ADMIN_USER_ID = "44444444-4444-4444-8444-444444444444";
 const INVITEE_USER_ID = "55555555-5555-4555-8555-555555555555";
 const SERVICE_FREE_ID = "66666666-6666-4666-8666-666666666661";
 const SERVICE_PAID_ID = "66666666-6666-4666-8666-666666666662";
+const SERVICE_VENUE_ID = "66666666-6666-4666-8666-666666666663";
+const OTHER_BIZ_ID = "99999999-9999-4999-8999-999999999999";
+const APT_FREE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+const APT_PAID_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+const APT_HOLD_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+const APT_ABND_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
 const INVITE_RAW_TOKEN = "a".repeat(64);
 const INVITE_TOKEN_HASH = crypto
   .createHash("sha256")
@@ -227,6 +233,22 @@ function makeMockDatabase() {
         sort_order: 2,
         created_at: "2026-12-01T00:00:01Z",
       },
+      {
+        id: SERVICE_VENUE_ID,
+        business_id: BIZ_ID,
+        name: "Executive Wellness Consult",
+        description: "Pay-at-venue international consultation.",
+        duration_minutes: 30,
+        buffer_before_minutes: 0,
+        buffer_after_minutes: 0,
+        price: 120,
+        currency: "USD",
+        mode: "appointment_only",
+        is_active: true,
+        is_public: true,
+        sort_order: 3,
+        created_at: "2026-12-01T00:00:02Z",
+      },
     ],
     business_members: [
       {
@@ -297,7 +319,7 @@ function makeMockDatabase() {
     staff_time_off: [],
     appointments: [
       {
-        id: "apt-visible-free",
+        id: APT_FREE_ID,
         business_id: BIZ_ID,
         service_id: SERVICE_FREE_ID,
         staff_id: "77777777-7777-4777-8777-777777777771",
@@ -325,7 +347,7 @@ function makeMockDatabase() {
         created_at: "2026-12-22T09:00:00Z",
       },
       {
-        id: "apt-visible-paid",
+        id: APT_PAID_ID,
         business_id: BIZ_ID,
         service_id: SERVICE_PAID_ID,
         staff_id: "77777777-7777-4777-8777-777777777771",
@@ -353,7 +375,7 @@ function makeMockDatabase() {
         created_at: "2026-12-22T10:00:00Z",
       },
       {
-        id: "apt-hidden-hold",
+        id: APT_HOLD_ID,
         business_id: BIZ_ID,
         service_id: SERVICE_PAID_ID,
         staff_id: "77777777-7777-4777-8777-777777777771",
@@ -381,7 +403,7 @@ function makeMockDatabase() {
         created_at: "2026-12-22T11:00:00Z",
       },
       {
-        id: "apt-hidden-abandoned",
+        id: APT_ABND_ID,
         business_id: BIZ_ID,
         service_id: SERVICE_PAID_ID,
         staff_id: "77777777-7777-4777-8777-777777777771",
@@ -412,7 +434,7 @@ function makeMockDatabase() {
     payment_orders: [
       {
         id: "po-e2e-1",
-        appointment_id: "apt-visible-paid",
+        appointment_id: APT_PAID_ID,
         business_id: BIZ_ID,
         provider: "razorpay",
         provider_order_id: "order_e2e_paid",
@@ -432,7 +454,7 @@ function makeMockDatabase() {
         id: "ref-e2e-1",
         payment_order_id: "po-e2e-1",
         business_id: BIZ_ID,
-        appointment_id: "apt-visible-paid",
+        appointment_id: APT_PAID_ID,
         attempt_number: 1,
         intended_amount_subunits: 10000,
         currency: "INR",
@@ -605,6 +627,25 @@ function startMockSupabaseServer(db: ReturnType<typeof makeMockDatabase>): Promi
 
       if (url.pathname.startsWith("/rest/v1/rpc/")) {
         const fnName = url.pathname.replace("/rest/v1/rpc/", "");
+        if (fnName === "reschedule_appointment") {
+          const body = bodyStr ? JSON.parse(bodyStr) : {};
+          const existing = db.tables.appointments.find(
+            (a) => a.id === body.p_appointment_id,
+          );
+          if (!existing) {
+            sendJson(404, { code: "P0002", message: "Appointment not found" });
+            return;
+          }
+          const startDate = new Date(body.p_new_start_at);
+          const endDate = new Date(startDate.getTime() + 30 * 60 * 1000);
+          existing.start_at = startDate.toISOString();
+          existing.end_at = endDate.toISOString();
+          existing.blocked_start_at = startDate.toISOString();
+          existing.blocked_end_at = endDate.toISOString();
+          if (body.p_new_staff_id) existing.staff_id = body.p_new_staff_id;
+          sendJson(200, existing);
+          return;
+        }
         if (fnName === "check_rate_limit") {
           sendJson(200, { allowed: true, current_count: 1 });
           return;
@@ -732,9 +773,12 @@ function startMockSupabaseServer(db: ReturnType<typeof makeMockDatabase>): Promi
         }
 
         const totalCount = filtered.length;
+        const offsetParam = Number(url.searchParams.get("offset") ?? "0");
         const limitParam = Number(url.searchParams.get("limit") ?? "0");
-        if (limitParam > 0) {
-          filtered = filtered.slice(0, limitParam);
+        if (limitParam > 0 || offsetParam > 0) {
+          const start = Math.max(0, offsetParam);
+          const end = limitParam > 0 ? start + limitParam : undefined;
+          filtered = filtered.slice(start, end);
         }
 
         const selectParam = url.searchParams.get("select");
@@ -1016,7 +1060,7 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
           data: {
             verification: {
               outcome: "verified",
-              appointmentId: "apt-visible-paid",
+              appointmentId: APT_PAID_ID,
               bookingCode: "SW-PAID-02",
               checkinToken: "chk_e2e_paid_token",
               status: "confirmed",
@@ -1141,6 +1185,19 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
     ).toBeVisible();
     await expect(page.getByText("Hidden Pending Hold")).toHaveCount(0);
     await expect(page.getByText("Hidden Abandoned Unpaid")).toHaveCount(0);
+
+    // Owner reschedules "Visible Paid Customer" using the new Reschedule dialog
+    const paidRow = page.getByRole("row", { name: /Visible Paid Customer/i });
+    await paidRow.getByRole("button", { name: /Reschedule/i }).click();
+    await expect(page.locator("#reschedule-date")).toBeVisible();
+    await page.locator("#reschedule-date").fill(tomorrowIsoDate());
+    const newSlotBtn = page
+      .locator('[role="dialog"] button[aria-pressed]')
+      .first();
+    await expect(newSlotBtn).toBeVisible();
+    await newSlotBtn.click();
+    await page.getByRole("button", { name: /Confirm Reschedule/i }).click();
+    await expect(page.getByText(/Appointment rescheduled/i)).toBeVisible();
   });
 
   test("5. Owner team & multi-staff invite acceptance flow + Admin oversight + mobile responsive check", async ({
@@ -1191,5 +1248,44 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
       () => document.documentElement.scrollWidth > window.innerWidth + 1,
     );
     expect(overflow).toBe(false);
+  });
+
+  test("6. Pay-at-venue booking flow & cross-tenant access block", async ({
+    page,
+    context,
+  }) => {
+    await guardAgainstExternalSupabase(context);
+
+    // USD paid service is outside INR online currencies -> must render Pay at Venue and confirm directly
+    await page.goto(`${BASE_URL}/b/greenleaf-clinic`);
+    const venueCard = page
+      .getByRole("listitem")
+      .filter({ hasText: "Executive Wellness Consult" });
+    await venueCard.getByRole("button", { name: /Select Service/i }).click();
+    await expect(page.locator("#booking-service")).toHaveValue(SERVICE_VENUE_ID);
+    await page.locator("#booking-date").fill(tomorrowIsoDate());
+
+    const slotBtn = page.locator("button[aria-pressed]").first();
+    await expect(slotBtn).toBeVisible();
+    await slotBtn.click();
+    await page.getByRole("button", { name: /Continue to Your Details/i }).click();
+
+    await page.locator("#cust-name").fill("Venue Booking Guest");
+    await page.locator("#cust-email").fill("venue@example.com");
+    await page.locator("#cust-phone").fill("+91 9876500033");
+    await page.getByRole("button", { name: /Review Booking Details/i }).click();
+
+    await expect(page.getByText(/Pay at Venue \(120\.00 USD\)/i)).toBeVisible();
+    await page.getByRole("button", { name: /Confirm Booking/i }).click();
+    await expect(
+      page.getByText("Booking Confirmed", { exact: true }),
+    ).toBeVisible();
+
+    // Cross-tenant API protection: owner of Greenleaf cannot read another business ID
+    await setAuthCookie(context, "token-owner", "owner@greenleaf.example", OWNER_USER_ID);
+    const crossTenantRes = await page.request.get(
+      `${BASE_URL}/api/v1/businesses/${OTHER_BIZ_ID}/appointments`,
+    );
+    expect([403, 404]).toContain(crossTenantRes.status());
   });
 });

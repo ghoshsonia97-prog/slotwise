@@ -17,7 +17,9 @@ export const metadata: Metadata = {
 };
 
 const DASHBOARD_APT_BASE_COLS =
-  "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at";
+  "id, service_id, staff_id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at";
+
+const INITIAL_PAGE_SIZE = 25;
 
 async function AppointmentsPageContent({
   params,
@@ -39,20 +41,21 @@ async function AppointmentsPageContent({
             .from("appointments")
             .select(
               `${DASHBOARD_APT_BASE_COLS}, checkin_token, payment_required` as "*",
+              { count: "exact" },
             )
             .eq("business_id", ctx.business.id)
             .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
             .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER)
             .order("start_at", { ascending: false })
-            .limit(100),
+            .range(0, INITIAL_PAGE_SIZE - 1),
         () =>
           ctx.supabase
             .from("appointments")
-            .select(DASHBOARD_APT_BASE_COLS)
+            .select(DASHBOARD_APT_BASE_COLS, { count: "exact" })
             .eq("business_id", ctx.business.id)
             .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
             .order("start_at", { ascending: false })
-            .limit(100),
+            .range(0, INITIAL_PAGE_SIZE - 1),
       ),
       countWithPaymentFilterFallback(
         () =>
@@ -109,6 +112,11 @@ async function AppointmentsPageContent({
     }
   >).filter((apt) => isVisibleDashboardAppointment(apt));
 
+  const totalFilteredCount =
+    typeof listRes.count === "number"
+      ? listRes.count
+      : visibleAppointments.length;
+
   return (
     <DashboardShell
       business={ctx.business}
@@ -120,6 +128,12 @@ async function AppointmentsPageContent({
         timezone={ctx.business.timezone}
         isVerified={ctx.business.status === "active"}
         initialAppointments={visibleAppointments}
+        initialPagination={{
+          page: 1,
+          pageSize: INITIAL_PAGE_SIZE,
+          totalCount: totalFilteredCount,
+          totalPages: Math.max(1, Math.ceil(totalFilteredCount / INITIAL_PAGE_SIZE)),
+        }}
         initialStats={{
           totalAppointments: totalRes.count ?? 0,
           upcomingAppointments: upcomingRes.count ?? 0,

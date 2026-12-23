@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -95,8 +95,16 @@ export function TeamManager({
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editJobTitle, setEditJobTitle] = useState("");
   const [editCounterLabel, setEditCounterLabel] = useState("");
+  const [editAcceptingQueue, setEditAcceptingQueue] = useState(true);
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
   const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(0);
+
+  useEffect(() => {
+    const id = setTimeout(() => setNowMs(Date.now()), 0);
+    return () => clearTimeout(id);
+  }, [invites]);
 
   async function refreshTeam() {
     const res = await fetch(`/api/v1/businesses/${businessId}/team`, {
@@ -183,6 +191,7 @@ export function TeamManager({
     setEditDisplayName(member.display_name);
     setEditJobTitle(member.job_title ?? "");
     setEditCounterLabel(member.counter_label ?? "");
+    setEditAcceptingQueue(member.is_accepting_queue);
   }
 
   async function handleSaveMemberDetails() {
@@ -199,6 +208,7 @@ export function TeamManager({
             displayName: editDisplayName.trim(),
             jobTitle: editJobTitle.trim() || null,
             counterLabel: editCounterLabel.trim() || null,
+            isAcceptingQueue: editAcceptingQueue,
           }),
         },
       );
@@ -215,6 +225,34 @@ export function TeamManager({
       router.refresh();
     } finally {
       setSavingMemberId(null);
+    }
+  }
+
+  async function handleRemoveMember(member: TeamMemberItem) {
+    if (!isOwner || member.user_id === primaryOwnerId) return;
+    setErrorMsg(null);
+    setRemovingMemberId(member.id);
+    try {
+      const res = await fetch(
+        `/api/v1/businesses/${businessId}/team/${member.id}`,
+        { method: "DELETE" },
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = json?.error?.message ?? "Unable to remove team member.";
+        setErrorMsg(msg);
+        toast({ title: "Removal blocked", description: msg, variant: "error" });
+        return;
+      }
+      toast({
+        title: "Team member removed",
+        description: `${member.display_name} was removed from this workspace.`,
+        variant: "success",
+      });
+      await refreshTeam();
+      router.refresh();
+    } finally {
+      setRemovingMemberId(null);
     }
   }
 
@@ -449,25 +487,44 @@ export function TeamManager({
                                 Edit Profile
                               </Button>
                               {!isPrimaryOwner && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={savingMemberId === m.id}
-                                  onClick={() => handleToggleActive(m)}
-                                >
-                                  {m.is_active ? (
-                                    <>
-                                      <UserMinus className="mr-1 h-3.5 w-3.5" />
-                                      Deactivate
-                                    </>
-                                  ) : (
-                                    <>
-                                      <UserCheck className="mr-1 h-3.5 w-3.5" />
-                                      Activate
-                                    </>
-                                  )}
-                                </Button>
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={
+                                      savingMemberId === m.id ||
+                                      removingMemberId === m.id
+                                    }
+                                    onClick={() => handleToggleActive(m)}
+                                  >
+                                    {m.is_active ? (
+                                      <>
+                                        <UserMinus className="mr-1 h-3.5 w-3.5" />
+                                        Deactivate
+                                      </>
+                                    ) : (
+                                      <>
+                                        <UserCheck className="mr-1 h-3.5 w-3.5" />
+                                        Activate
+                                      </>
+                                    )}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={
+                                      savingMemberId === m.id ||
+                                      removingMemberId === m.id
+                                    }
+                                    onClick={() => handleRemoveMember(m)}
+                                    title="Remove member"
+                                  >
+                                    <Trash2 className="mr-1 h-3.5 w-3.5 text-destructive" />
+                                    Remove
+                                  </Button>
+                                </>
                               )}
                             </div>
                           </TableCell>
@@ -510,36 +567,43 @@ export function TeamManager({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {invites.map((inv) => (
-                      <TableRow key={inv.id}>
-                        <TableCell className="text-sm">{inv.email}</TableCell>
-                        <TableCell className="text-xs capitalize">
-                          {inv.role}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="capitalize">
-                            {inv.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground tabular-nums">
-                          {new Date(inv.expires_at).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {inv.status === "pending" && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={revokingInviteId === inv.id}
-                              onClick={() => handleRevokeInvite(inv.id)}
-                            >
-                              <Trash2 className="mr-1 h-3.5 w-3.5" />
-                              Revoke
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {invites.map((inv) => {
+                      const isExpired =
+                        nowMs > 0 &&
+                        inv.status === "pending" &&
+                        new Date(inv.expires_at).getTime() <= nowMs;
+                      const displayStatus = isExpired ? "expired" : inv.status;
+                      return (
+                        <TableRow key={inv.id}>
+                          <TableCell className="text-sm">{inv.email}</TableCell>
+                          <TableCell className="text-xs capitalize">
+                            {inv.role}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="capitalize">
+                              {displayStatus}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground tabular-nums">
+                            {new Date(inv.expires_at).toLocaleDateString()}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {inv.status === "pending" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={revokingInviteId === inv.id}
+                                onClick={() => handleRevokeInvite(inv.id)}
+                              >
+                                <Trash2 className="mr-1 h-3.5 w-3.5" />
+                                Revoke
+                              </Button>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -588,6 +652,15 @@ export function TeamManager({
                 onChange={(e) => setEditCounterLabel(e.target.value)}
               />
             </div>
+            <label className="flex items-center gap-2 pt-1 text-sm text-foreground">
+              <input
+                type="checkbox"
+                checked={editAcceptingQueue}
+                onChange={(e) => setEditAcceptingQueue(e.target.checked)}
+                className="h-4 w-4 rounded border-input accent-primary"
+              />
+              Accepting walk-in queue assignments
+            </label>
           </div>
           <DialogFooter>
             <Button

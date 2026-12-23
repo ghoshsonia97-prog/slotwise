@@ -43,5 +43,17 @@ export const createBookingSchema = z.object({
     .transform((val) => (val && val.length > 0 ? val : null)),
 });
 
+export const rescheduleAppointmentSchema = z.object({
+  startAt: z
+    .string()
+    .datetime({ offset: true, message: "Select a valid appointment time." }),
+  staffId: uuidSchema
+    .nullish()
+    .transform((val) => (val ? val : null)),
+});
+
 export type CreateBookingFormValues = z.input<typeof createBookingSchema>;
 export type CreateBookingInput = z.infer<typeof createBookingSchema>;
+export type RescheduleAppointmentInput = z.infer<
+  typeof rescheduleAppointmentSchema
+>;

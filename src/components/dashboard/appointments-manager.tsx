@@ -3,8 +3,11 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  CalendarClock,
   CalendarDays,
   CalendarX2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   Loader2,
   Lock,
@@ -44,10 +47,13 @@ import {
   isPendingPaymentStatus,
   type UIAppointmentStatus,
 } from "@/lib/constants/business";
+import type { AvailabilitySlot } from "@/lib/domain/availability";
 import type { AppointmentStatus } from "@/types/database";
 
 export interface DashboardAppointmentRow {
   id: string;
+  service_id?: string;
+  staff_id?: string;
   booking_code: string;
   customer_name: string;
   customer_email: string;
@@ -67,11 +73,19 @@ export interface DashboardAppointmentRow {
   created_at?: string;
 }
 
+interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+}
+
 interface AppointmentsManagerProps {
   businessId: string;
   timezone: string;
   isVerified: boolean;
   initialAppointments: DashboardAppointmentRow[];
+  initialPagination?: PaginationMeta;
   initialStats: {
     totalAppointments: number;
     upcomingAppointments: number;
@@ -108,6 +122,7 @@ export function AppointmentsManager({
   timezone,
   isVerified,
   initialAppointments,
+  initialPagination,
   initialStats,
 }: AppointmentsManagerProps) {
   const router = useRouter();
@@ -117,21 +132,45 @@ export function AppointmentsManager({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [appointments, setAppointments] =
     useState<DashboardAppointmentRow[]>(initialAppointments);
+  const [pagination, setPagination] = useState<PaginationMeta>(
+    initialPagination ?? {
+      page: 1,
+      pageSize: 25,
+      totalCount: initialAppointments.length,
+      totalPages: 1,
+    },
+  );
   const [stats, setStats] = useState(initialStats);
   const [loadingFilter, setLoadingFilter] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedAppointment, setSelectedAppointment] =
     useState<DashboardAppointmentRow | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] =
+    useState<DashboardAppointmentRow | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState<string>("");
+  const [rescheduleSlots, setRescheduleSlots] = useState<AvailabilitySlot[]>([]);
+  const [loadingRescheduleSlots, setLoadingRescheduleSlots] = useState(false);
+  const [selectedNewSlot, setSelectedNewSlot] = useState<AvailabilitySlot | null>(null);
+  const [rescheduleError, setRescheduleError] = useState<string | null>(null);
+  const [rescheduling, setRescheduling] = useState(false);
 
-  async function loadAppointments(nextFilter: FilterTab, nextDate: string) {
+  async function loadAppointments(
+    nextFilter: FilterTab,
+    nextDate: string,
+    nextPage: number = 1,
+  ) {
     setFilter(nextFilter);
     setDateFilter(nextDate);
     setErrorMsg(null);
     setLoadingFilter(true);
 
     try {
-      const params = new URLSearchParams({ filter: nextFilter });
+      const params = new URLSearchParams({
+        filter: nextFilter,
+        page: String(nextPage),
+        pageSize: String(pagination.pageSize),
+      });
       if (nextDate) {
         params.set("date", nextDate);
       }
@@ -148,10 +187,97 @@ export function AppointmentsManager({
       if (json.data.stats) {
         setStats(json.data.stats);
       }
+      if (json.data.pagination) {
+        setPagination(json.data.pagination);
+      }
     } catch {
       setErrorMsg("Network error while loading appointments.");
     } finally {
       setLoadingFilter(false);
+    }
+  }
+
+  async function loadRescheduleAvailability(
+    serviceId: string,
+    targetDate: string,
+  ) {
+    setLoadingRescheduleSlots(true);
+    setRescheduleError(null);
+    setSelectedNewSlot(null);
+    try {
+      const params = new URLSearchParams({
+        serviceId,
+        date: targetDate,
+      });
+      const res = await fetch(
+        `/api/v1/businesses/${businessId}/availability?${params.toString()}`,
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setRescheduleSlots([]);
+        setRescheduleError(
+          json?.error?.message ?? "Unable to load available time slots.",
+        );
+        return;
+      }
+      setRescheduleSlots(json?.data?.slots ?? []);
+    } catch {
+      setRescheduleSlots([]);
+      setRescheduleError("Network error while checking available slots.");
+    } finally {
+      setLoadingRescheduleSlots(false);
+    }
+  }
+
+  function openRescheduleDialog(apt: DashboardAppointmentRow) {
+    const initialIsoDate = apt.start_at.slice(0, 10);
+    setRescheduleTarget(apt);
+    setRescheduleDate(initialIsoDate);
+    setRescheduleSlots([]);
+    setSelectedNewSlot(null);
+    setRescheduleError(null);
+    if (apt.service_id) {
+      void loadRescheduleAvailability(apt.service_id, initialIsoDate);
+    } else {
+      setRescheduleError("Service identifier unavailable for this appointment.");
+    }
+  }
+
+  async function handleConfirmReschedule() {
+    if (!rescheduleTarget || !selectedNewSlot || !isVerified) return;
+    setRescheduling(true);
+    setRescheduleError(null);
+    try {
+      const res = await fetch(
+        `/api/v1/businesses/${businessId}/appointments/${rescheduleTarget.id}/reschedule`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            startAt: selectedNewSlot.startAt,
+            ...(rescheduleTarget.staff_id ? { staffId: rescheduleTarget.staff_id } : {}),
+          }),
+        },
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = json?.error?.message ?? "Unable to reschedule appointment.";
+        setRescheduleError(msg);
+        toast({ title: "Reschedule failed", description: msg, variant: "error" });
+        return;
+      }
+      toast({
+        title: "Appointment rescheduled",
+        description: `Moved ${rescheduleTarget.booking_code} to the new time slot.`,
+        variant: "success",
+      });
+      setRescheduleTarget(null);
+      await loadAppointments(filter, dateFilter, pagination.page);
+      router.refresh();
+    } catch {
+      setRescheduleError("Network error while rescheduling.");
+    } finally {
+      setRescheduling(false);
     }
   }
 
@@ -237,6 +363,20 @@ export function AppointmentsManager({
           <Eye className="mr-1 h-3.5 w-3.5" />
           Details
         </Button>
+
+        {!isAwaitingPayment &&
+          (apt.status === "pending" || apt.status === "confirmed") && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!isVerified || busy}
+              onClick={() => openRescheduleDialog(apt)}
+            >
+              <CalendarClock className="mr-1 h-3.5 w-3.5" />
+              Reschedule
+            </Button>
+          )}
 
         {!isAwaitingPayment && apt.status === "pending" && (
           <>
@@ -568,6 +708,42 @@ export function AppointmentsManager({
                   </TableBody>
                 </Table>
               </div>
+
+              {pagination.totalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+                  <span className="tabular-nums">
+                    Page {pagination.page} of {pagination.totalPages} ({pagination.totalCount} total)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={loadingFilter || pagination.page <= 1}
+                      onClick={() =>
+                        loadAppointments(filter, dateFilter, pagination.page - 1)
+                      }
+                    >
+                      <ChevronLeft className="mr-1 h-3.5 w-3.5" />
+                      Previous
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        loadingFilter || pagination.page >= pagination.totalPages
+                      }
+                      onClick={() =>
+                        loadAppointments(filter, dateFilter, pagination.page + 1)
+                      }
+                    >
+                      Next
+                      <ChevronRight className="ml-1 h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </CardContent>
@@ -702,6 +878,131 @@ export function AppointmentsManager({
                   onClick={() => setSelectedAppointment(null)}
                 >
                   Close
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(rescheduleTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRescheduleTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          {rescheduleTarget && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  Reschedule{" "}
+                  <span className="font-mono">
+                    {rescheduleTarget.booking_code}
+                  </span>
+                </DialogTitle>
+                <DialogDescription>
+                  Select an open time slot for {rescheduleTarget.customer_name} (
+                  {rescheduleTarget.service_name_snapshot}) in {timezone}.
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4">
+                {rescheduleError && (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  >
+                    {rescheduleError}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="reschedule-date"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Target Date
+                  </label>
+                  <Input
+                    id="reschedule-date"
+                    type="date"
+                    value={rescheduleDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setRescheduleDate(nextDate);
+                      if (rescheduleTarget.service_id && nextDate) {
+                        void loadRescheduleAvailability(
+                          rescheduleTarget.service_id,
+                          nextDate,
+                        );
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-foreground">
+                    Available Slots
+                  </p>
+                  {loadingRescheduleSlots ? (
+                    <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Loading available slots...
+                    </div>
+                  ) : rescheduleSlots.length === 0 ? (
+                    <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                      No open slots available on this date.
+                    </p>
+                  ) : (
+                    <div className="grid max-h-48 grid-cols-3 gap-2 overflow-y-auto">
+                      {rescheduleSlots.map((slot) => {
+                        const selected =
+                          selectedNewSlot?.startAt === slot.startAt;
+                        return (
+                          <button
+                            key={slot.startAt}
+                            type="button"
+                            onClick={() => setSelectedNewSlot(slot)}
+                            aria-pressed={selected}
+                            className={`rounded-md border px-2 py-1.5 text-xs font-medium tabular-nums transition-colors ${
+                              selected
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border bg-background hover:bg-accent"
+                            }`}
+                          >
+                            {slot.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setRescheduleTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!selectedNewSlot || rescheduling}
+                  onClick={handleConfirmReschedule}
+                >
+                  {rescheduling ? (
+                    <>
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      Saving...
+                    </>
+                  ) : (
+                    "Confirm Reschedule"
+                  )}
                 </Button>
               </DialogFooter>
             </>

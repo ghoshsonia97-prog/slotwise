@@ -92,6 +92,7 @@ export function isVisibleCustomerAppointment(apt: {
 
 interface SupabaseLikeResult<T> {
   data: T | null;
+  count?: number | null;
   error: { code?: string; message?: string } | null;
 }
 

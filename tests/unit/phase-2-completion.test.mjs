@@ -378,3 +378,173 @@ test("security guards on team, invite, auth, cancel, and storefront-config route
   assert.match(authResetRoute, /enforceRateLimits/);
   assert.match(authResetRoute, /provider:\s*"supabase_default"/);
 });
+
+test("appointment rescheduling schema, API SQLSTATE mapping, and pagination contracts are enforced", () => {
+  const bookingSchemas = loadTsModule("src/schemas/booking.ts");
+
+  assert.equal(
+    bookingSchemas.rescheduleAppointmentSchema.safeParse({
+      startAt: "2026-12-26T10:30:00.000Z",
+    }).success,
+    true,
+  );
+  assert.equal(
+    bookingSchemas.rescheduleAppointmentSchema.safeParse({
+      startAt: "not-a-timestamp",
+    }).success,
+    false,
+  );
+  assert.equal(
+    bookingSchemas.rescheduleAppointmentSchema.safeParse({
+      startAt: "2026-12-26T10:30:00.000Z",
+      staffId: "invalid-uuid",
+    }).success,
+    false,
+  );
+
+  const rescheduleRoute = fs.readFileSync(
+    path.join(
+      ROOT,
+      "src/app/api/v1/businesses/[businessId]/appointments/[appointmentId]/reschedule/route.ts",
+    ),
+    "utf8",
+  );
+  assert.match(rescheduleRoute, /requireApiBusinessAccess/);
+  assert.match(rescheduleRoute, /reschedule_appointment/);
+  assert.match(rescheduleRoute, /"P0002"/);
+  assert.match(rescheduleRoute, /"22023"/);
+  assert.match(rescheduleRoute, /"23P01"/);
+  assert.match(rescheduleRoute, /appointment\.rescheduled/);
+  assert.match(rescheduleRoute, /flushPendingNotificationsSafely/);
+
+  const aptListRoute = fs.readFileSync(
+    path.join(ROOT, "src/app/api/v1/businesses/[businessId]/appointments/route.ts"),
+    "utf8",
+  );
+  assert.match(aptListRoute, /\.range\(fromIndex,\s*toIndex\)/);
+  assert.match(aptListRoute, /totalPages:/);
+
+  const templates = loadTsModule("src/lib/email/templates.ts");
+  const rescheduledMail = templates.renderNotificationEmail(
+    "booking_rescheduled",
+    {
+      appUrl: "https://slotwise-staging.vercel.app",
+      businessId: "11111111-1111-4111-8111-111111111111",
+      businessName: "Greenleaf Clinic",
+      businessSlug: "greenleaf-clinic",
+      timezone: "Asia/Kolkata",
+      bookingCode: "SW-PAID-02",
+      serviceName: "Consultation <script>bad</script>",
+      startAt: "2026-12-26T10:30:00Z",
+      endAt: "2026-12-26T11:00:00Z",
+    },
+  );
+  assert.match(rescheduledMail.subject, /rescheduled/i);
+  assert.doesNotMatch(rescheduledMail.html, /<script>/);
+});
+
+test("outbox processor handles non-appointment staff_invite & failure retries cleanly", async () => {
+  const updatedOutboxRows = [];
+  const fakeAdmin = {
+    rpc: async () => ({
+      data: [
+        {
+          id: 99,
+          idempotency_key: "invite:1",
+          recipient_email: "invitee@example.com",
+          template_name: "staff_invite",
+          payload: {
+            businessId: "11111111-1111-4111-8111-111111111111",
+            businessName: "Greenleaf Clinic",
+            inviteRole: "staff",
+            inviteAcceptUrl:
+              "https://slotwise-staging.vercel.app/invites/accept?token=abc",
+            inviteExpiresAt: "2027-01-01T00:00:00Z",
+          },
+          attempts: 1,
+          max_attempts: 5,
+          created_at: "2026-12-24T00:00:00Z",
+        },
+      ],
+      error: null,
+    }),
+    from: (table) => {
+      if (table === "businesses") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: "11111111-1111-4111-8111-111111111111",
+                  name: "Greenleaf Clinic",
+                  slug: "greenleaf-clinic",
+                  logo_url: null,
+                  email: "clinic@example.com",
+                  phone: "+91 9000000000",
+                  address_line1: "42 MG Road",
+                  city: "Bengaluru",
+                  state: "KA",
+                  postal_code: "560001",
+                  country: "IN",
+                  timezone: "Asia/Kolkata",
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "notification_outbox") {
+        return {
+          update: (vals) => ({
+            eq: async () => {
+              updatedOutboxRows.push(vals);
+              return { error: null };
+            },
+          }),
+        };
+      }
+      return {
+        insert: async () => ({ error: null }),
+      };
+    },
+  };
+
+  const outbox = loadTsModule("src/lib/notifications/outbox.ts", {
+    "@/lib/supabase/admin": {
+      createSupabaseAdminClient: () => fakeAdmin,
+    },
+  });
+
+  let capturedEmail = null;
+  const resOk = await outbox.processNotificationOutbox({
+    limit: 10,
+    adminClient: fakeAdmin,
+    sendEmailFn: async (input) => {
+      capturedEmail = input;
+      return { ok: true, status: 200, messageId: "msg_resend_123" };
+    },
+  });
+
+  assert.equal(resOk.sent, 1);
+  assert.equal(resOk.failed, 0);
+  assert.equal(capturedEmail?.to, "invitee@example.com");
+  assert.match(capturedEmail?.html ?? "", /invites\/accept\?token=abc/);
+  assert.equal(updatedOutboxRows[0]?.status, "sent");
+
+  const resRetry = await outbox.processNotificationOutbox({
+    limit: 10,
+    adminClient: fakeAdmin,
+    sendEmailFn: async () => ({
+      ok: false,
+      provider: "resend",
+      httpStatus: 429,
+      retryable: true,
+      permanent: false,
+      error: "Rate limited by upstream mailer",
+    }),
+  });
+  assert.equal(resRetry.sent, 0);
+  assert.equal(resRetry.failed, 1);
+  assert.equal(resRetry.results[0]?.retryScheduled, true);
+});

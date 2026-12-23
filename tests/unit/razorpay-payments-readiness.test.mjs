@@ -714,26 +714,44 @@ test("refund service supports full/partial refunds, excess rejection, and provid
   }
 });
 
-test("payment drafts remain in supabase/drafts/ and enforce v6/v5 security invariants", () => {
-  const migrations = fs.readdirSync(path.join(ROOT, "supabase/migrations"));
-  for (const m of migrations) {
-    assert.equal(
-      /12a|12b|razorpay|payment_enums/i.test(m),
-      false,
-      `Payment draft must not be placed in supabase/migrations/ yet: ${m}`,
-    );
-  }
+test("canonical payment migrations are incorporated in supabase/migrations/ and match verified v6/v5 drafts", () => {
+  const migrations = fs.readdirSync(path.join(ROOT, "supabase/migrations")).sort();
+  const canonical12a = "20261223212849_payment_enums.sql";
+  const canonical12b = "20261223213215_razorpay_payments.sql";
 
-  const sql12a = fs.readFileSync(
+  assert.equal(migrations.includes(canonical12a), true, `Missing ${canonical12a}`);
+  assert.equal(migrations.includes(canonical12b), true, `Missing ${canonical12b}`);
+  assert.equal(
+    canonical12a > "20261220193804_restrict_private_trigger_function_execution.sql",
+    true,
+    "Migration 12A must sort after Migration 16",
+  );
+  assert.equal(
+    canonical12b > canonical12a,
+    true,
+    "Migration 12B must sort after Migration 12A",
+  );
+
+  const draft12a = fs.readFileSync(
     path.join(ROOT, "supabase/drafts/20261222000001_migration_12a_payment_enums_v6.sql"),
     "utf8",
   );
+  const sql12a = fs.readFileSync(
+    path.join(ROOT, "supabase/migrations", canonical12a),
+    "utf8",
+  );
+  assert.equal(sql12a, draft12a, "Canonical 12A must match preserved v6 draft verbatim");
   assert.match(sql12a, /refund_partially_processed/);
 
-  const sql12b = fs.readFileSync(
+  const draft12b = fs.readFileSync(
     path.join(ROOT, "supabase/drafts/20261222000002_migration_12b_razorpay_payments_v5.sql"),
     "utf8",
   );
+  const sql12b = fs.readFileSync(
+    path.join(ROOT, "supabase/migrations", canonical12b),
+    "utf8",
+  );
+  assert.equal(sql12b, draft12b, "Canonical 12B must match preserved v5 draft verbatim");
   assert.match(
     sql12b,
     /revoke all on function private\.protect_appointment_payment_fields\(\) from public, anon, authenticated, service_role;/,

@@ -8,6 +8,7 @@ import {
   addDaysToIsoDate,
   getLocalIsoDate,
 } from "@/lib/domain/availability";
+import { getStorefrontOnlinePaymentConfig } from "@/lib/payments/storefront-config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function generateMetadata({
@@ -70,8 +71,15 @@ async function StorefrontContent({
     business.max_booking_advance_days ?? 60,
   );
 
-  const [hoursRes, closuresRes, servicesRes, staffRes, categoryRes, userRes] =
-    await Promise.all([
+  const [
+    hoursRes,
+    closuresRes,
+    servicesRes,
+    staffRes,
+    categoryRes,
+    userRes,
+    onlinePaymentConfig,
+  ] = await Promise.all([
       supabase
         .from("business_hours")
         .select("day_of_week, is_closed, open_time, close_time")
@@ -105,6 +113,7 @@ async function StorefrontContent({
             .maybeSingle()
         : Promise.resolve({ data: null }),
       supabase.auth.getUser(),
+      getStorefrontOnlinePaymentConfig(business.id),
     ]);
 
   const user = userRes.data?.user ?? null;
@@ -150,6 +159,7 @@ async function StorefrontContent({
       minDate={todayDate}
       maxDate={maxDate}
       isSignedIn={Boolean(user)}
+      onlinePaymentConfig={onlinePaymentConfig}
       defaultCustomer={{
         name: defaultProfile?.full_name ?? "",
         email: user?.email ?? "",

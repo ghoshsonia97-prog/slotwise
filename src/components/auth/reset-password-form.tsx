@@ -50,15 +50,38 @@ export function ResetPasswordForm({ mode }: ResetPasswordFormProps) {
   async function onRequestReset(values: ResetPasswordRequestInput) {
     setServerError(null);
     setSuccessMessage(null);
-    const supabase = createSupabaseBrowserClient();
 
-    const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
-      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/auth/reset?mode=update")}`,
-    });
+    let usedResendProvider = false;
+    try {
+      const apiRes = await fetch("/api/v1/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(values),
+      });
+      const apiJson = await apiRes.json().catch(() => null);
+      if (!apiRes.ok) {
+        setServerError(
+          apiJson?.error?.message ?? "Unable to send reset link. Please try again.",
+        );
+        return;
+      }
+      if (apiJson?.data?.provider === "resend") {
+        usedResendProvider = true;
+      }
+    } catch {
+      // Fall back to direct Supabase Auth password reset.
+    }
 
-    if (error) {
-      setServerError("Unable to send reset link. Please try again.");
-      return;
+    if (!usedResendProvider) {
+      const supabase = createSupabaseBrowserClient();
+      const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/auth/reset?mode=update")}`,
+      });
+
+      if (error) {
+        setServerError("Unable to send reset link. Please try again.");
+        return;
+      }
     }
 
     const msg =

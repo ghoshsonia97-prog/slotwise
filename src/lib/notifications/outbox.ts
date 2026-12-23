@@ -57,6 +57,17 @@ const SUPPORTED_TEMPLATES = new Set<NotificationTemplateName>([
   "owner_pending_request",
   "owner_booking_cancelled",
   "owner_upcoming_reminder",
+  "payment_failed",
+  "payment_refund_processed",
+  "payment_refund_failed",
+  "staff_invite",
+]);
+
+const NON_APPOINTMENT_TEMPLATES = new Set<NotificationTemplateName>([
+  "payment_failed",
+  "payment_refund_processed",
+  "payment_refund_failed",
+  "staff_invite",
 ]);
 
 function asRecord(value: Json): Record<string, unknown> {
@@ -248,7 +259,12 @@ async function resolveContextForOutboxRow(
     appointment?.service_name_snapshot ??
     asString(payload.serviceName) ??
     "Appointment";
-  const startAt = appointment?.start_at ?? asString(payload.startAt) ?? "";
+  const startAt =
+    appointment?.start_at ??
+    asString(payload.startAt) ??
+    (NON_APPOINTMENT_TEMPLATES.has(row.template_name as NotificationTemplateName)
+      ? row.created_at
+      : "");
   const timezone =
     business?.timezone ?? asString(payload.timezone) ?? "UTC";
 
@@ -291,6 +307,11 @@ async function resolveContextForOutboxRow(
         asString(payload.cancellationReason),
       notes: appointment?.notes ?? asString(payload.notes),
       reminderWindow: asString(payload.reminderWindow) ?? undefined,
+      inviteAcceptUrl: asString(payload.inviteAcceptUrl),
+      inviteRole: asString(payload.inviteRole),
+      inviteExpiresAt: asString(payload.inviteExpiresAt),
+      paymentAmountDisplay: asString(payload.paymentAmountDisplay),
+      paymentFailureReason: asString(payload.paymentFailureReason),
     },
   };
 }

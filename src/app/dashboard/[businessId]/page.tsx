@@ -4,8 +4,11 @@ import { BusinessOverview } from "@/components/dashboard/business-overview";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { requireBusinessAccessPage } from "@/lib/auth/guards";
 import {
-  isVisibleDashboardAppointment,
+  EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER,
   VISIBLE_APPOINTMENT_STATUSES,
+  countWithPaymentFilterFallback,
+  isVisibleDashboardAppointment,
+  runWithPaymentColumnsFallback,
 } from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 import {
@@ -64,11 +67,21 @@ async function BusinessOverviewContent({
           .eq("id", business.category_id)
           .maybeSingle()
       : Promise.resolve({ data: null }),
-    supabase
-      .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id)
-      .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+    countWithPaymentFilterFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+          .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+    ),
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
@@ -92,18 +105,41 @@ async function BusinessOverviewContent({
       .select("id", { count: "exact", head: true })
       .eq("business_id", business.id)
       .eq("status", "completed"),
-    supabase
-      .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id)
-      .eq("status", "cancelled"),
-    supabase
-      .from("appointments")
-      .select("start_at, status")
-      .eq("business_id", business.id)
-      .gte("start_at", chartStartIso)
-      .lt("start_at", todayEndIso)
-      .limit(1000),
+    countWithPaymentFilterFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .eq("status", "cancelled")
+          .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .eq("status", "cancelled"),
+    ),
+    runWithPaymentColumnsFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("start_at, status, payment_required, checkin_token" as "*")
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+          .gte("start_at", chartStartIso)
+          .lt("start_at", todayEndIso)
+          .limit(1000),
+      () =>
+        supabase
+          .from("appointments")
+          .select("start_at, status")
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+          .gte("start_at", chartStartIso)
+          .lt("start_at", todayEndIso)
+          .limit(1000),
+    ),
     supabase
       .from("appointments")
       .select(

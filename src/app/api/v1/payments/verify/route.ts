@@ -1,9 +1,15 @@
 import type { NextRequest } from "next/server";
+import { after } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import {
   enforceRateLimits,
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
+import {
+  enqueuePaidBookingConfirmedNotifications,
+  enqueuePaymentFailureAlert,
+  flushPendingNotificationsSafely,
+} from "@/lib/notifications/booking-events";
 import { verifyAndConfirmCheckoutPayment } from "@/lib/payments/checkout-service";
 import { asPaymentAdminBridge } from "@/lib/payments/types";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -64,12 +70,47 @@ export async function POST(request: NextRequest) {
       result.outcome === "captured_before_expiry_reported_late" ||
       result.outcome === "capture_timing_unknown"
     ) {
+      await enqueuePaymentFailureAlert(
+        {
+          appointmentId: result.appointment_id,
+          businessId: result.business_id,
+          idempotencyKey: `payment_failed:${result.payment_order_id}`,
+          reason:
+            "Your payment hold expired or did not match the expected amount. Any captured amount has been flagged for refund.",
+        },
+        admin,
+      ).catch((notifyErr) =>
+        console.error("[payments/verify] Failure notification error:", notifyErr),
+      );
+
+      try {
+        after(() => flushPendingNotificationsSafely({ limit: 10 }));
+      } catch {
+        void flushPendingNotificationsSafely({ limit: 10 });
+      }
+
       return apiError(
         "POLICY_VIOLATION",
         "Your payment hold expired or did not match the expected amount. Any captured amount has been flagged for automatic/merchant refund.",
         409,
         { verification: result },
       );
+    }
+
+    await enqueuePaidBookingConfirmedNotifications(
+      {
+        appointmentId: result.appointment_id,
+        businessId: result.business_id,
+      },
+      admin,
+    ).catch((notifyErr) =>
+      console.error("[payments/verify] Confirmation notification error:", notifyErr),
+    );
+
+    try {
+      after(() => flushPendingNotificationsSafely({ limit: 10 }));
+    } catch {
+      void flushPendingNotificationsSafely({ limit: 10 });
     }
 
     return apiSuccess({

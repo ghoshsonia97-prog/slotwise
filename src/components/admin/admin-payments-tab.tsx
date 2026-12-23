@@ -48,12 +48,38 @@ interface AdminAttentionOrder {
   created_at: string;
 }
 
+interface AdminRefundAttempt {
+  id: string;
+  business_id: string;
+  payment_order_id: string;
+  attempt_number: number;
+  provider_refund_id: string | null;
+  intended_amount_subunits: number;
+  currency: string;
+  status: string;
+  reason: string | null;
+  requested_at: string;
+}
+
+interface AdminWebhookEvent {
+  id: string;
+  event_id: string;
+  event_type: string;
+  razorpay_account_id: string | null;
+  processing_status: string;
+  attempt_count: number;
+  error_message: string | null;
+  received_at: string;
+}
+
 export function AdminPaymentsTab() {
   const [loading, setLoading] = useState(true);
   const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   const [schemaReady, setSchemaReady] = useState(false);
   const [accounts, setAccounts] = useState<AdminPaymentAccount[]>([]);
   const [attentionOrders, setAttentionOrders] = useState<AdminAttentionOrder[]>([]);
+  const [refundAttempts, setRefundAttempts] = useState<AdminRefundAttempt[]>([]);
+  const [webhookEvents, setWebhookEvents] = useState<AdminWebhookEvent[]>([]);
 
   const fetchPayments = useCallback(async () => {
     const res = await fetch("/api/v1/admin/payments", { cache: "no-store" });
@@ -63,6 +89,8 @@ export function AdminPaymentsTab() {
       setSchemaReady(Boolean(json.data.schemaReady));
       setAccounts(json.data.accounts ?? []);
       setAttentionOrders(json.data.attentionOrders ?? []);
+      setRefundAttempts(json.data.refundAttempts ?? []);
+      setWebhookEvents(json.data.webhookEvents ?? []);
     }
   }, []);
 
@@ -86,6 +114,8 @@ export function AdminPaymentsTab() {
           setSchemaReady(Boolean(json.data.schemaReady));
           setAccounts(json.data.accounts ?? []);
           setAttentionOrders(json.data.attentionOrders ?? []);
+          setRefundAttempts(json.data.refundAttempts ?? []);
+          setWebhookEvents(json.data.webhookEvents ?? []);
         }
       })
       .finally(() => {
@@ -220,6 +250,95 @@ export function AdminPaymentsTab() {
                           </TableRow>
                         );
                       })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                Recent Refund Attempts ({refundAttempts.length})
+              </h3>
+              {refundAttempts.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No refund attempts recorded yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-md border border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Refund</TableHead>
+                        <TableHead>Attempt</TableHead>
+                        <TableHead>Amount</TableHead>
+                        <TableHead>Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {refundAttempts.map((r) => {
+                        const rBadge = getPaymentRefundStatusBadge(r.status);
+                        return (
+                          <TableRow key={r.id}>
+                            <TableCell className="font-mono text-xs">
+                              {r.provider_refund_id ?? r.payment_order_id.slice(0, 8)}
+                            </TableCell>
+                            <TableCell className="text-xs tabular-nums">
+                              #{r.attempt_number}
+                            </TableCell>
+                            <TableCell className="text-xs tabular-nums">
+                              {(r.intended_amount_subunits / 100).toFixed(2)} {r.currency}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className={rBadge.className}>
+                                {rBadge.label}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                Webhook Events ({webhookEvents.length})
+              </h3>
+              {webhookEvents.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No webhook deliveries logged yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-md border border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Event ID</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Attempts</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {webhookEvents.map((ev) => (
+                        <TableRow key={ev.id}>
+                          <TableCell className="font-mono text-xs">
+                            {ev.event_id}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {ev.event_type}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline">{ev.processing_status}</Badge>
+                          </TableCell>
+                          <TableCell className="text-xs tabular-nums">
+                            {ev.attempt_count}
+                          </TableCell>
+                        </TableRow>
+                      ))}
                     </TableBody>
                   </Table>
                 </div>

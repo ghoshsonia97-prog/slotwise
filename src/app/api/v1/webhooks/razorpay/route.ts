@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
+import { after } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
+import { flushPendingNotificationsSafely } from "@/lib/notifications/booking-events";
 import { asPaymentAdminBridge } from "@/lib/payments/types";
 import { processRazorpayWebhook } from "@/lib/payments/webhook-service";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -40,6 +42,14 @@ export async function POST(request: NextRequest) {
     }
     if (result.httpStatus === 409) {
       return apiError("POLICY_VIOLATION", "Webhook event ID conflict with differing payload digest.", 409);
+    }
+
+    if (result.httpStatus === 200 && result.outcome === "processed") {
+      try {
+        after(() => flushPendingNotificationsSafely({ limit: 10 }));
+      } catch {
+        void flushPendingNotificationsSafely({ limit: 10 });
+      }
     }
 
     return apiSuccess(

@@ -18,6 +18,7 @@ import {
   Plus,
   Settings,
   User,
+  Users,
   Wrench,
   X,
 } from "lucide-react";
@@ -80,6 +81,12 @@ export function DashboardShell({
       label: "Availability",
       href: `/dashboard/${business.id}/availability`,
       icon: Clock,
+      exact: false,
+    },
+    {
+      label: "Team",
+      href: `/dashboard/${business.id}/team`,
+      icon: Users,
       exact: false,
     },
     {

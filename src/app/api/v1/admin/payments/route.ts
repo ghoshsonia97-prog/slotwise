@@ -4,6 +4,7 @@ import {
   asPaymentAdminBridge,
   isPaymentSchemaMissingError,
 } from "@/lib/payments/types";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isRazorpayPaymentsEnabled } from "@/schemas/server-env";
 
 export async function GET() {
@@ -14,39 +15,54 @@ export async function GET() {
 
   const paymentsEnabled = isRazorpayPaymentsEnabled();
   const bridge = asPaymentAdminBridge(supabase);
+  const adminBridge = asPaymentAdminBridge(createSupabaseAdminClient());
 
-  const [accountsRes, attentionOrdersRes, failedRefundsRes] = await Promise.all([
-    bridge
-      .from("business_payment_accounts")
-      .select(
-        "id, business_id, provider, connection_status, razorpay_account_id, supported_currencies, is_live_mode, connected_at, revoked_at, last_error, updated_at",
-      )
-      .order("updated_at", { ascending: false })
-      .limit(100),
-    bridge
-      .from("payment_orders")
-      .select(
-        "id, business_id, appointment_id, provider_order_id, provider_payment_id, expected_amount_subunits, captured_amount_subunits, currency, status, refund_status, refund_amount_subunits, failure_reason, created_at",
-      )
-      .or(
-        "status.in.(failed,amount_mismatch,late_payment_refund_required),refund_status.in.(refund_required,refund_requested,refund_pending,refund_failed)",
-      )
-      .order("created_at", { ascending: false })
-      .limit(100),
-    bridge
-      .from("payment_refund_attempts")
-      .select(
-        "id, business_id, payment_order_id, appointment_id, attempt_number, provider_refund_id, intended_amount_subunits, currency, status, failure_reason, requested_at, processed_at",
-      )
-      .in("status", ["refund_required", "refund_requested", "refund_pending", "refund_failed"])
-      .order("created_at", { ascending: false })
-      .limit(100),
-  ]);
+  const [accountsRes, attentionOrdersRes, refundAttemptsRes, webhookEventsRes] =
+    await Promise.all([
+      bridge
+        .from("business_payment_accounts")
+        .select(
+          "id, business_id, provider, connection_status, razorpay_account_id, supported_currencies, is_live_mode, connected_at, revoked_at, last_error, updated_at",
+        )
+        .order("updated_at", { ascending: false })
+        .limit(100),
+      bridge
+        .from("payment_orders")
+        .select(
+          "id, business_id, appointment_id, provider_order_id, provider_payment_id, expected_amount_subunits, captured_amount_subunits, currency, status, refund_status, refund_amount_subunits, failure_reason, created_at",
+        )
+        .or(
+          "status.in.(failed,amount_mismatch,late_payment_refund_required),refund_status.in.(refund_required,refund_requested,refund_pending,refund_failed)",
+        )
+        .order("created_at", { ascending: false })
+        .limit(100),
+      bridge
+        .from("payment_refund_attempts")
+        .select(
+          "id, business_id, payment_order_id, appointment_id, attempt_number, provider_refund_id, intended_amount_subunits, currency, provider_refund_amount_subunits, provider_status, status, reason, requested_at, processed_at",
+        )
+        .in("status", [
+          "refund_requested",
+          "refund_pending",
+          "refund_failed",
+          "refund_processed",
+        ])
+        .order("created_at", { ascending: false })
+        .limit(50),
+      adminBridge
+        .from("payment_webhook_events")
+        .select(
+          "id, provider, event_id, event_type, razorpay_account_id, processing_status, attempt_count, error_message, received_at, processed_at",
+        )
+        .order("received_at", { ascending: false })
+        .limit(50),
+    ]);
 
   if (
     isPaymentSchemaMissingError(accountsRes.error) ||
     isPaymentSchemaMissingError(attentionOrdersRes.error) ||
-    isPaymentSchemaMissingError(failedRefundsRes.error)
+    isPaymentSchemaMissingError(refundAttemptsRes.error) ||
+    isPaymentSchemaMissingError(webhookEventsRes.error)
   ) {
     return apiSuccess({
       paymentsEnabled,
@@ -54,13 +70,15 @@ export async function GET() {
       accounts: [],
       attentionOrders: [],
       refundAttempts: [],
+      webhookEvents: [],
     });
   }
 
   if (
     accountsRes.error ||
     attentionOrdersRes.error ||
-    failedRefundsRes.error
+    refundAttemptsRes.error ||
+    webhookEventsRes.error
   ) {
     return apiError(
       "INTERNAL_ERROR",
@@ -74,6 +92,7 @@ export async function GET() {
     schemaReady: true,
     accounts: accountsRes.data ?? [],
     attentionOrders: attentionOrdersRes.data ?? [],
-    refundAttempts: failedRefundsRes.data ?? [],
+    refundAttempts: refundAttemptsRes.data ?? [],
+    webhookEvents: webhookEventsRes.data ?? [],
   });
 }

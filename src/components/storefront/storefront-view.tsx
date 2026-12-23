@@ -26,6 +26,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { DAY_NAMES, SERVICE_MODE_LABELS } from "@/lib/constants/business";
 import { getCategoryBookingConfig } from "@/lib/constants/categories";
+import type { OnlinePaymentAvailabilityConfig } from "@/lib/payments/razorpay-checkout-client";
 import type { Tables } from "@/types/database";
 
 interface StorefrontViewProps {
@@ -74,6 +75,7 @@ interface StorefrontViewProps {
   minDate: string;
   maxDate: string;
   isSignedIn: boolean;
+  onlinePaymentConfig?: OnlinePaymentAvailabilityConfig;
   defaultCustomer: {
     name: string;
     email: string;
@@ -91,6 +93,7 @@ export function StorefrontView({
   minDate,
   maxDate,
   isSignedIn,
+  onlinePaymentConfig,
   defaultCustomer,
 }: StorefrontViewProps) {
   const firstBookable = services.find((s) => s.mode !== "queue_only") ?? null;
@@ -402,6 +405,7 @@ export function StorefrontView({
               minDate={minDate}
               maxDate={maxDate}
               isSignedIn={isSignedIn}
+              onlinePaymentConfig={onlinePaymentConfig}
               defaultCustomer={defaultCustomer}
             />
           </div>

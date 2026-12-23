@@ -7,6 +7,7 @@ import {
 import { cancelPendingPaymentHold } from "@/lib/payments/checkout-service";
 import { asPaymentAdminBridge } from "@/lib/payments/types";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { paymentCancelSchema } from "@/schemas/payment";
 import { ensureRazorpayPaymentsEnabledResponse } from "@/app/api/v1/payments/feature";
 
@@ -52,13 +53,33 @@ export async function POST(request: NextRequest) {
   const bridge = asPaymentAdminBridge(admin);
   const { data: orderRow, error: orderErr } = await bridge
     .from("payment_orders")
-    .select("id")
+    .select("id, appointment_id")
     .eq("appointment_id", parsed.data.appointmentId)
     .eq("provider_order_id", parsed.data.providerOrderId)
     .maybeSingle();
 
   if (orderErr || !orderRow) {
     return apiError("NOT_FOUND", "Matching payment reservation not found.", 404);
+  }
+
+  const { data: aptRow } = await bridge
+    .from("appointments")
+    .select("id, customer_id")
+    .eq("id", parsed.data.appointmentId)
+    .maybeSingle();
+
+  if (aptRow?.customer_id) {
+    const supabase = await createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user || user.id !== aptRow.customer_id) {
+      return apiError(
+        "FORBIDDEN",
+        "You do not have permission to cancel this payment reservation.",
+        403,
+      );
+    }
   }
 
   try {

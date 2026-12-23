@@ -1,7 +1,11 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
-import { VISIBLE_APPOINTMENT_STATUSES } from "@/lib/bookings/visibility";
+import {
+  EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER,
+  VISIBLE_APPOINTMENT_STATUSES,
+  countWithPaymentFilterFallback,
+} from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 
 export async function GET(
@@ -34,11 +38,21 @@ export async function GET(
           .eq("id", business.category_id)
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
-    supabase
-      .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id)
-      .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+    countWithPaymentFilterFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+          .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+    ),
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
@@ -50,11 +64,21 @@ export async function GET(
       .select("id", { count: "exact", head: true })
       .eq("business_id", business.id)
       .eq("status", "completed"),
-    supabase
-      .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id)
-      .eq("status", "cancelled"),
+    countWithPaymentFilterFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .eq("status", "cancelled")
+          .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .eq("status", "cancelled"),
+    ),
     supabase
       .from("appointments")
       .select(

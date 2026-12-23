@@ -17,11 +17,13 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { sanitizeNextPath } from "@/lib/auth/redirect";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { signupSchema, type SignupInput } from "@/schemas/auth";
 
-export function SignupForm() {
+export function SignupForm({ nextPath }: { nextPath?: string }) {
   const router = useRouter();
+  const safeNext = sanitizeNextPath(nextPath, "/account");
   const [serverError, setServerError] = useState<string | null>(null);
   const [verificationSentTo, setVerificationSentTo] = useState<string | null>(
     null,
@@ -44,6 +46,30 @@ export function SignupForm() {
 
   async function onSubmit(values: SignupInput) {
     setServerError(null);
+
+    try {
+      const apiRes = await fetch("/api/v1/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...values, next: safeNext }),
+      });
+      const apiJson = await apiRes.json().catch(() => null);
+
+      if (!apiRes.ok) {
+        setServerError(
+          apiJson?.error?.message ?? "Unable to create your account right now.",
+        );
+        return;
+      }
+
+      if (apiJson?.data?.provider === "resend") {
+        setVerificationSentTo(values.email);
+        return;
+      }
+    } catch {
+      // Fall back to direct Supabase Auth signup when the server route is unreachable.
+    }
+
     const supabase = createSupabaseBrowserClient();
 
     const { data, error } = await supabase.auth.signUp({
@@ -52,7 +78,7 @@ export function SignupForm() {
       options: {
         // Cosmetic display name only; never used for role authorization.
         data: { full_name: values.fullName },
-        emailRedirectTo: `${window.location.origin}/auth/callback`,
+        emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`,
       },
     });
 
@@ -70,7 +96,7 @@ export function SignupForm() {
     }
 
     if (data.session) {
-      router.push("/account");
+      router.push(safeNext);
       router.refresh();
       return;
     }
@@ -98,7 +124,15 @@ export function SignupForm() {
         </CardHeader>
         <CardFooter>
           <Button variant="outline" className="w-full" asChild>
-            <Link href="/auth/login">Return to Sign in</Link>
+            <Link
+              href={
+                safeNext !== "/account"
+                  ? `/auth/login?next=${encodeURIComponent(safeNext)}`
+                  : "/auth/login"
+              }
+            >
+              Return to Sign in
+            </Link>
           </Button>
         </CardFooter>
       </Card>
@@ -223,7 +257,11 @@ export function SignupForm() {
           <p className="text-center text-sm text-muted-foreground">
             Already have an account?{" "}
             <Link
-              href="/auth/login"
+              href={
+                safeNext !== "/account"
+                  ? `/auth/login?next=${encodeURIComponent(safeNext)}`
+                  : "/auth/login"
+              }
               className="font-medium text-primary hover:underline"
             >
               Sign in

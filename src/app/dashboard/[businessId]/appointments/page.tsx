@@ -3,11 +3,21 @@ import { Suspense } from "react";
 import { AppointmentsManager } from "@/components/dashboard/appointments-manager";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { requireBusinessAccessPage } from "@/lib/auth/guards";
+import {
+  EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER,
+  VISIBLE_APPOINTMENT_STATUSES,
+  countWithPaymentFilterFallback,
+  isVisibleDashboardAppointment,
+  runWithPaymentColumnsFallback,
+} from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 
 export const metadata: Metadata = {
   title: "Appointments",
 };
+
+const DASHBOARD_APT_BASE_COLS =
+  "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at";
 
 async function AppointmentsPageContent({
   params,
@@ -23,18 +33,42 @@ async function AppointmentsPageContent({
 
   const [listRes, totalRes, upcomingRes, pendingRes, completedRes, cancelledRes] =
     await Promise.all([
-      ctx.supabase
-        .from("appointments")
-        .select(
-          "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at",
-        )
-        .eq("business_id", ctx.business.id)
-        .order("start_at", { ascending: false })
-        .limit(100),
-      ctx.supabase
-        .from("appointments")
-        .select("id", { count: "exact", head: true })
-        .eq("business_id", ctx.business.id),
+      runWithPaymentColumnsFallback(
+        () =>
+          ctx.supabase
+            .from("appointments")
+            .select(
+              `${DASHBOARD_APT_BASE_COLS}, checkin_token, payment_required` as "*",
+            )
+            .eq("business_id", ctx.business.id)
+            .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+            .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER)
+            .order("start_at", { ascending: false })
+            .limit(100),
+        () =>
+          ctx.supabase
+            .from("appointments")
+            .select(DASHBOARD_APT_BASE_COLS)
+            .eq("business_id", ctx.business.id)
+            .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+            .order("start_at", { ascending: false })
+            .limit(100),
+      ),
+      countWithPaymentFilterFallback(
+        () =>
+          ctx.supabase
+            .from("appointments")
+            .select("id", { count: "exact", head: true })
+            .eq("business_id", ctx.business.id)
+            .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+            .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+        () =>
+          ctx.supabase
+            .from("appointments")
+            .select("id", { count: "exact", head: true })
+            .eq("business_id", ctx.business.id)
+            .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+      ),
       ctx.supabase
         .from("appointments")
         .select("id", { count: "exact", head: true })
@@ -51,12 +85,29 @@ async function AppointmentsPageContent({
         .select("id", { count: "exact", head: true })
         .eq("business_id", ctx.business.id)
         .eq("status", "completed"),
-      ctx.supabase
-        .from("appointments")
-        .select("id", { count: "exact", head: true })
-        .eq("business_id", ctx.business.id)
-        .eq("status", "cancelled"),
+      countWithPaymentFilterFallback(
+        () =>
+          ctx.supabase
+            .from("appointments")
+            .select("id", { count: "exact", head: true })
+            .eq("business_id", ctx.business.id)
+            .eq("status", "cancelled")
+            .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+        () =>
+          ctx.supabase
+            .from("appointments")
+            .select("id", { count: "exact", head: true })
+            .eq("business_id", ctx.business.id)
+            .eq("status", "cancelled"),
+      ),
     ]);
+
+  const visibleAppointments = ((listRes.data ?? []) as Array<
+    NonNullable<typeof listRes.data>[number] & {
+      payment_required?: boolean | null;
+      checkin_token?: string | null;
+    }
+  >).filter((apt) => isVisibleDashboardAppointment(apt));
 
   return (
     <DashboardShell
@@ -68,7 +119,7 @@ async function AppointmentsPageContent({
         businessId={ctx.business.id}
         timezone={ctx.business.timezone}
         isVerified={ctx.business.status === "active"}
-        initialAppointments={listRes.data ?? []}
+        initialAppointments={visibleAppointments}
         initialStats={{
           totalAppointments: totalRes.count ?? 0,
           upcomingAppointments: upcomingRes.count ?? 0,

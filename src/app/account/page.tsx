@@ -3,12 +3,19 @@ import { Suspense } from "react";
 import { AccountDashboard } from "@/components/account/account-dashboard";
 import { SiteHeader } from "@/components/layout/site-header";
 import { requireAuthenticatedPage } from "@/lib/auth/guards";
+import {
+  isVisibleCustomerAppointment,
+  runWithPaymentColumnsFallback,
+} from "@/lib/bookings/visibility";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
   title: "Account",
 };
+
+const ACCOUNT_APT_BASE_COLS =
+  "id, business_id, booking_code, checkin_token, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason";
 
 async function AccountContent({
   searchParams,
@@ -23,17 +30,31 @@ async function AccountContent({
 
   const nowIso = new Date().toISOString();
 
-  const { data: rawAppointments } = await supabase
-    .from("appointments")
-    .select(
-      "id, business_id, booking_code, checkin_token, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason",
-    )
-    .eq("customer_id", ctx.user.id)
-    .order("start_at", { ascending: false })
-    .limit(40);
+  const { data: rawAppointments } = await runWithPaymentColumnsFallback(
+    () =>
+      supabase
+        .from("appointments")
+        .select(`${ACCOUNT_APT_BASE_COLS}, payment_required` as "*")
+        .eq("customer_id", ctx.user.id)
+        .order("start_at", { ascending: false })
+        .limit(40),
+    () =>
+      supabase
+        .from("appointments")
+        .select(ACCOUNT_APT_BASE_COLS)
+        .eq("customer_id", ctx.user.id)
+        .order("start_at", { ascending: false })
+        .limit(40),
+  );
+
+  const visibleRawAppointments = ((rawAppointments ?? []) as Array<
+    NonNullable<typeof rawAppointments>[number] & {
+      payment_required?: boolean | null;
+    }
+  >).filter((apt) => isVisibleCustomerAppointment(apt));
 
   const businessIds = Array.from(
-    new Set((rawAppointments ?? []).map((apt) => apt.business_id)),
+    new Set(visibleRawAppointments.map((apt) => apt.business_id)),
   );
 
   let appointmentBusinesses: Array<{
@@ -79,7 +100,7 @@ async function AccountContent({
     ]),
   );
 
-  const appointments = (rawAppointments ?? []).map((apt) => ({
+  const appointments = visibleRawAppointments.map((apt) => ({
     id: apt.id,
     booking_code: apt.booking_code,
     checkin_token: (apt.checkin_token as string | null) ?? null,

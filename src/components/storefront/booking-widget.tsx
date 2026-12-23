@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -10,10 +10,14 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  CreditCard,
   ExternalLink,
   Loader2,
   Lock,
+  RefreshCw,
+  ShieldCheck,
   UserCheck,
+  XCircle,
 } from "lucide-react";
 import { CopyCodeButton } from "@/components/storefront/copy-code-button";
 import { Badge } from "@/components/ui/badge";
@@ -33,11 +37,46 @@ import { useToast } from "@/components/ui/toast";
 import type { CategoryBookingConfig } from "@/lib/constants/categories";
 import type { AvailabilitySlot } from "@/lib/domain/availability";
 import {
+  isOnlinePaymentEligibleForService,
+  isPaymentHoldReusable,
+  loadRazorpayCheckoutScript,
+  type OnlinePaymentAvailabilityConfig,
+  type RazorpayPaymentFailedPayload,
+  type RazorpayPaymentSuccessResponse,
+} from "@/lib/payments/razorpay-checkout-client";
+import {
   createBookingSchema,
   type CreateBookingFormValues,
   type CreateBookingInput,
 } from "@/schemas/booking";
 import type { ServiceMode, Tables } from "@/types/database";
+
+function createCheckoutIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `chk_${crypto.randomUUID().replace(/-/g, "")}`;
+  }
+  return `chk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+interface ActiveCheckoutHold {
+  appointmentId: string;
+  paymentOrderId: string;
+  bookingCode: string;
+  providerOrderId: string | null;
+  publicToken: string | null;
+  expectedAmountSubunits: number;
+  currency: string;
+  paymentExpiresAt: string | null;
+}
+
+type CheckoutPhase =
+  | "idle"
+  | "reserving"
+  | "opening_modal"
+  | "awaiting_payment"
+  | "verifying"
+  | "payment_interrupted"
+  | "cancelling_hold";
 
 interface PublicStaffOption {
   id: string;
@@ -87,6 +126,7 @@ interface BookingWidgetProps {
   minDate: string;
   maxDate: string;
   isSignedIn: boolean;
+  onlinePaymentConfig?: OnlinePaymentAvailabilityConfig;
   defaultCustomer: {
     name: string;
     email: string;
@@ -116,6 +156,7 @@ export function BookingWidget({
   minDate,
   maxDate,
   isSignedIn,
+  onlinePaymentConfig,
   defaultCustomer,
 }: BookingWidgetProps) {
   const { toast } = useToast();
@@ -136,11 +177,29 @@ export function BookingWidget({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<BookingResult | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState<string>(
+    () => createCheckoutIdempotencyKey(),
+  );
+  const [activeHold, setActiveHold] = useState<ActiveCheckoutHold | null>(null);
+  const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
+  const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
+  const lastFilterKeyRef = useRef<string>("");
 
   const activeService =
     bookableServices.find((s) => s.id === selectedServiceId) ??
     bookableServices[0] ??
     null;
+
+  const isOnlineCheckoutFlow = isOnlinePaymentEligibleForService(
+    onlinePaymentConfig,
+    activeService,
+  );
+  const isCheckoutBusy =
+    checkoutPhase === "reserving" ||
+    checkoutPhase === "opening_modal" ||
+    checkoutPhase === "awaiting_payment" ||
+    checkoutPhase === "verifying" ||
+    checkoutPhase === "cancelling_hold";
 
   const {
     register,
@@ -174,6 +233,10 @@ export function BookingWidget({
       return;
     }
 
+    const filterKey = `${activeService.id}:${selectedDate}:${selectedStaffId}`;
+    const filtersChanged = lastFilterKeyRef.current !== filterKey;
+    lastFilterKeyRef.current = filterKey;
+
     let cancelled = false;
     const params = new URLSearchParams({
       serviceId: activeService.id,
@@ -187,8 +250,14 @@ export function BookingWidget({
       if (cancelled) return;
       setLoadingSlots(true);
       setSlotsError(null);
-      setSelectedSlot(null);
-      setValue("startAt", "");
+      if (filtersChanged) {
+        setSelectedSlot(null);
+        setValue("startAt", "");
+        setActiveHold(null);
+        setCheckoutPhase("idle");
+        setPaymentMessage(null);
+        setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
+      }
     });
 
     fetch(
@@ -234,6 +303,10 @@ export function BookingWidget({
     setValue("startAt", slot.startAt, { shouldValidate: true });
     setValue("staffId", selectedStaffId || null);
     setSubmitError(null);
+    setPaymentMessage(null);
+    setActiveHold(null);
+    setCheckoutPhase("idle");
+    setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
   }
 
   function handleContinueToDetails() {
@@ -260,7 +333,321 @@ export function BookingWidget({
     }
   }
 
+  async function verifyRazorpaySuccess(
+    hold: ActiveCheckoutHold,
+    values: CreateBookingInput,
+    rzpResponse: RazorpayPaymentSuccessResponse,
+  ) {
+    setCheckoutPhase("verifying");
+    setSubmitError(null);
+    setPaymentMessage(null);
+
+    let verifyRes: Response;
+    try {
+      verifyRes = await fetch("/api/v1/payments/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointmentId: hold.appointmentId,
+          razorpayOrderId: rzpResponse.razorpay_order_id,
+          razorpayPaymentId: rzpResponse.razorpay_payment_id,
+          razorpaySignature: rzpResponse.razorpay_signature,
+        }),
+      });
+    } catch {
+      setCheckoutPhase("payment_interrupted");
+      setSubmitError(
+        "Your payment succeeded with Razorpay, but a network error interrupted server verification. Retry verification or check My Account.",
+      );
+      return;
+    }
+
+    const json = await verifyRes.json().catch(() => null);
+    if (!verifyRes.ok || !json?.data?.verification) {
+      setCheckoutPhase("idle");
+      setActiveHold(null);
+      setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
+      setSubmitError(
+        json?.error?.message ??
+          "Payment verification failed. Your booking was not confirmed.",
+      );
+      if (verifyRes.status === 409) {
+        setReloadNonce((n) => n + 1);
+      }
+      return;
+    }
+
+    const v = json.data.verification as {
+      outcome: string;
+      appointmentId: string;
+      status: string;
+      bookingCode: string;
+      checkinToken: string | null;
+    };
+
+    const booking: BookingResult = {
+      id: v.appointmentId,
+      bookingCode: v.bookingCode,
+      checkinToken: v.checkinToken ?? null,
+      status: v.status,
+      serviceName: activeService?.name ?? "Service",
+      price: Number(activeService?.price ?? hold.expectedAmountSubunits / 100),
+      currency: hold.currency,
+      startAt: values.startAt,
+      endAt: selectedSlot?.endAt ?? values.startAt,
+      timezone: business.timezone,
+      customerName: values.customerName,
+      customerEmail: values.customerEmail,
+      customerPhone: values.customerPhone,
+      notes: values.notes ?? null,
+      businessName: business.name,
+      businessSlug: business.slug,
+    };
+
+    setActiveHold(null);
+    setCheckoutPhase("idle");
+    setConfirmation(booking);
+    setStep("confirmed");
+    toast({
+      title:
+        booking.status === "pending"
+          ? "Payment verified · Request submitted"
+          : "Payment verified · Booking confirmed",
+      description: `Reference ${booking.bookingCode}`,
+      variant: "success",
+    });
+  }
+
+  async function openRazorpayModal(
+    hold: ActiveCheckoutHold,
+    values: CreateBookingInput,
+  ) {
+    if (!hold.publicToken || !hold.providerOrderId) {
+      setCheckoutPhase("payment_interrupted");
+      setSubmitError(
+        "Missing Razorpay merchant checkout credentials for this order. Please try again.",
+      );
+      return;
+    }
+
+    setCheckoutPhase("opening_modal");
+    setSubmitError(null);
+
+    let RazorpayCtor: Awaited<ReturnType<typeof loadRazorpayCheckoutScript>>;
+    try {
+      RazorpayCtor = await loadRazorpayCheckoutScript();
+    } catch (err) {
+      setCheckoutPhase("payment_interrupted");
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load Razorpay Checkout.",
+      );
+      return;
+    }
+
+    let settled = false;
+    setCheckoutPhase("awaiting_payment");
+
+    try {
+      const rzp = new RazorpayCtor({
+        key: hold.publicToken,
+        amount: hold.expectedAmountSubunits,
+        currency: hold.currency,
+        name: business.name,
+        description: `${activeService?.name ?? "Appointment"} · ${hold.bookingCode}`,
+        order_id: hold.providerOrderId,
+        prefill: {
+          name: values.customerName,
+          email: values.customerEmail,
+          contact: values.customerPhone,
+        },
+        notes: {
+          appointmentId: hold.appointmentId,
+          paymentOrderId: hold.paymentOrderId,
+          bookingCode: hold.bookingCode,
+        },
+        theme: {
+          color: "#1B4332",
+        },
+        modal: {
+          confirm_close: true,
+          ondismiss: () => {
+            if (settled) return;
+            setCheckoutPhase("payment_interrupted");
+            setPaymentMessage(
+              `Checkout was closed before payment completed. Your slot hold (${hold.bookingCode}) remains active briefly — you can retry payment or release the hold.`,
+            );
+          },
+        },
+        handler: async (response) => {
+          settled = true;
+          await verifyRazorpaySuccess(hold, values, response);
+        },
+      });
+
+      rzp.on?.("payment.failed", (payload: RazorpayPaymentFailedPayload) => {
+        if (settled) return;
+        settled = true;
+        const reason =
+          payload?.error?.description ||
+          payload?.error?.reason ||
+          "Payment could not be completed.";
+        setCheckoutPhase("payment_interrupted");
+        setPaymentMessage(
+          `${reason} Your booking details were preserved so you can retry payment or release the slot.`,
+        );
+        toast({
+          title: "Payment failed",
+          description: reason,
+          variant: "error",
+        });
+      });
+
+      rzp.open();
+    } catch (err) {
+      settled = true;
+      setCheckoutPhase("payment_interrupted");
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : "Unable to open Razorpay payment window.",
+      );
+    }
+  }
+
+  async function startOnlinePaymentCheckout(values: CreateBookingInput) {
+    setSubmitError(null);
+    setPaymentMessage(null);
+
+    if (activeHold && isPaymentHoldReusable(activeHold)) {
+      await openRazorpayModal(activeHold, values);
+      return;
+    }
+
+    setCheckoutPhase("reserving");
+
+    let response: Response;
+    try {
+      response = await fetch("/api/v1/payments/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...values,
+          idempotencyKey: checkoutIdempotencyKey,
+        }),
+      });
+    } catch {
+      setCheckoutPhase(activeHold ? "payment_interrupted" : "idle");
+      setSubmitError(
+        "Network error while creating payment session. Please try again.",
+      );
+      return;
+    }
+
+    const json = await response.json().catch(() => null);
+    if (!response.ok || !json?.data?.checkout) {
+      setCheckoutPhase("idle");
+      if (response.status === 409) {
+        setActiveHold(null);
+        setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
+        if (json?.error?.code === "SLOT_CONFLICT") {
+          setStep("schedule");
+          setSelectedSlot(null);
+          setValue("startAt", "");
+          setReloadNonce((n) => n + 1);
+        }
+      }
+      setSubmitError(
+        json?.error?.message ?? "Unable to initialize online payment.",
+      );
+      return;
+    }
+
+    const checkout = json.data.checkout as ActiveCheckoutHold & {
+      outcome: "checkout_ready" | "already_paid";
+    };
+
+    if (checkout.outcome === "already_paid") {
+      setActiveHold(null);
+      setCheckoutPhase("idle");
+      setConfirmation({
+        id: checkout.appointmentId,
+        bookingCode: checkout.bookingCode,
+        checkinToken: null,
+        status: business.auto_confirm_bookings ? "confirmed" : "pending",
+        serviceName: activeService?.name ?? "Service",
+        price: Number(
+          activeService?.price ?? checkout.expectedAmountSubunits / 100,
+        ),
+        currency: checkout.currency,
+        startAt: values.startAt,
+        endAt: selectedSlot?.endAt ?? values.startAt,
+        timezone: business.timezone,
+        customerName: values.customerName,
+        customerEmail: values.customerEmail,
+        customerPhone: values.customerPhone,
+        notes: values.notes ?? null,
+        businessName: business.name,
+        businessSlug: business.slug,
+      });
+      setStep("confirmed");
+      return;
+    }
+
+    setActiveHold(checkout);
+    await openRazorpayModal(checkout, values);
+  }
+
+  async function handleReleaseActiveHold() {
+    if (!activeHold) return;
+    setCheckoutPhase("cancelling_hold");
+    setSubmitError(null);
+    setPaymentMessage(null);
+
+    try {
+      const res = await fetch("/api/v1/payments/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointmentId: activeHold.appointmentId,
+          providerOrderId: activeHold.providerOrderId ?? "",
+          reason: "Customer cancelled payment checkout",
+        }),
+      });
+
+      if (!res.ok) {
+        const json = await res.json().catch(() => null);
+        setSubmitError(
+          json?.error?.message ?? "Unable to release reservation hold.",
+        );
+        setCheckoutPhase("payment_interrupted");
+        return;
+      }
+
+      setActiveHold(null);
+      setCheckoutPhase("idle");
+      setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
+      setReloadNonce((n) => n + 1);
+      toast({
+        title: "Reservation hold released",
+        description: "You can edit your booking details or pick another slot.",
+        variant: "success",
+      });
+    } catch {
+      setCheckoutPhase("payment_interrupted");
+      setSubmitError("Network error while cancelling reservation hold.");
+    }
+  }
+
   async function onConfirmBooking(values: CreateBookingInput) {
+    if (isCheckoutBusy) return;
+
+    if (isOnlineCheckoutFlow) {
+      await startOnlinePaymentCheckout(values);
+      return;
+    }
+
     setSubmitError(null);
 
     let response: Response;
@@ -307,6 +694,10 @@ export function BookingWidget({
 
   function handleResetBooking() {
     setConfirmation(null);
+    setActiveHold(null);
+    setCheckoutPhase("idle");
+    setPaymentMessage(null);
+    setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
     setSelectedSlot(null);
     setValue("startAt", "");
     setValue("notes", "");
@@ -840,28 +1231,122 @@ export function BookingWidget({
                       <dd className="text-foreground">{reviewValues.notes}</dd>
                     </div>
                   )}
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-muted-foreground">Payment Method</dt>
+                    <dd className="mt-0.5 flex flex-wrap items-center gap-2 font-medium text-foreground">
+                      {isOnlineCheckoutFlow ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 text-primary">
+                            <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                            Pay Online via Razorpay ({Number(activeService?.price ?? 0).toFixed(2)}{" "}
+                            {activeService?.currency})
+                          </span>
+                          <span className="text-xs font-normal text-muted-foreground">
+                            · Slot held securely while you complete checkout
+                          </span>
+                        </>
+                      ) : activeService && Number(activeService.price) > 0 ? (
+                        <span>
+                          Pay at Venue ({Number(activeService.price).toFixed(2)}{" "}
+                          {activeService.currency})
+                        </span>
+                      ) : (
+                        <span>No payment required</span>
+                      )}
+                    </dd>
+                  </div>
                 </dl>
               </div>
 
-              <div className="flex flex-wrap gap-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setStep("details")}
-                  disabled={isSubmitting}
+              {paymentMessage && (
+                <div
+                  role="status"
+                  className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
                 >
-                  <ArrowLeft className="mr-1.5 h-4 w-4" />
-                  Edit Details
-                </Button>
+                  <p className="font-medium">{paymentMessage}</p>
+                  {activeHold && (
+                    <p className="text-[11px] opacity-85">
+                      Reservation reference:{" "}
+                      <span className="font-mono font-semibold">
+                        {activeHold.bookingCode}
+                      </span>
+                      {activeHold.paymentExpiresAt
+                        ? ` · Hold expires ${formatInZone(activeHold.paymentExpiresAt, business.timezone)}`
+                        : ""}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-3">
+                {activeHold && checkoutPhase === "payment_interrupted" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleReleaseActiveHold}
+                    disabled={isCheckoutBusy}
+                  >
+                    <XCircle className="mr-1.5 h-4 w-4" />
+                    Cancel Hold
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setStep("details")}
+                    disabled={isSubmitting || isCheckoutBusy}
+                  >
+                    <ArrowLeft className="mr-1.5 h-4 w-4" />
+                    Edit Details
+                  </Button>
+                )}
+
                 <Button
                   type="submit"
                   className="flex-1"
-                  disabled={isSubmitting || requiresSignInBlock}
+                  disabled={isSubmitting || isCheckoutBusy || requiresSignInBlock}
                 >
-                  {isSubmitting ? (
+                  {checkoutPhase === "reserving" ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Reserving slot &amp; creating order...
+                    </>
+                  ) : checkoutPhase === "opening_modal" ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Loading Razorpay Checkout...
+                    </>
+                  ) : checkoutPhase === "awaiting_payment" ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Complete payment in Razorpay window...
+                    </>
+                  ) : checkoutPhase === "verifying" ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Verifying payment...
+                    </>
+                  ) : checkoutPhase === "cancelling_hold" ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Releasing reservation hold...
+                    </>
+                  ) : checkoutPhase === "payment_interrupted" ? (
+                    <>
+                      <RefreshCw className="mr-2 h-4 w-4" />
+                      Retry Payment ({Number(activeService?.price ?? 0).toFixed(2)}{" "}
+                      {activeService?.currency})
+                    </>
+                  ) : isSubmitting ? (
                     <>
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                       Confirming...
+                    </>
+                  ) : isOnlineCheckoutFlow ? (
+                    <>
+                      <ShieldCheck className="mr-2 h-4 w-4" />
+                      Pay {Number(activeService?.price ?? 0).toFixed(2)}{" "}
+                      {activeService?.currency} &amp; Confirm
                     </>
                   ) : business.auto_confirm_bookings ? (
                     "Confirm Booking"

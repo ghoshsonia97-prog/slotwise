@@ -2,8 +2,11 @@ import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
-  isVisibleDashboardAppointment,
+  EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER,
   VISIBLE_APPOINTMENT_STATUSES,
+  countWithPaymentFilterFallback,
+  isVisibleDashboardAppointment,
+  runWithPaymentColumnsFallback,
 } from "@/lib/bookings/visibility";
 import { UPCOMING_APPOINTMENT_STATUSES } from "@/lib/constants/business";
 import { getLocalDayUtcBounds } from "@/lib/domain/availability";
@@ -32,51 +35,69 @@ export async function GET(
 
   const nowIso = new Date().toISOString();
 
-  let listQuery = supabase
-    .from("appointments")
-    .select(
-      "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at",
-    )
-    .eq("business_id", business.id);
+  const applyFiltersAndSort = <T extends {
+    gte: (col: string, val: string) => T;
+    lt: (col: string, val: string) => T;
+    eq: (col: string, val: string) => T;
+    in: (col: string, vals: readonly string[]) => T;
+    order: (col: string, opts: { ascending: boolean }) => T;
+    limit: (n: number) => T;
+  }>(
+    initialQuery: T,
+  ) => {
+    let query = initialQuery;
 
-  if (dateParam) {
-    const { startIso, endIso } = getLocalDayUtcBounds(
-      dateParam,
-      business.timezone,
-    );
-    listQuery = listQuery.gte("start_at", startIso).lt("start_at", endIso);
-  }
+    if (dateParam) {
+      const { startIso, endIso } = getLocalDayUtcBounds(
+        dateParam,
+        business.timezone,
+      );
+      query = query.gte("start_at", startIso).lt("start_at", endIso);
+    }
 
-  if (filter === "upcoming") {
-    listQuery = listQuery
-      .in("status", [...UPCOMING_APPOINTMENT_STATUSES])
-      .gte("start_at", nowIso)
-      .order("start_at", { ascending: true });
-  } else if (filter === "pending") {
-    listQuery = listQuery
-      .eq("status", "pending")
-      .order("start_at", { ascending: true });
-  } else if (filter === "confirmed") {
-    listQuery = listQuery
-      .eq("status", "confirmed")
-      .order("start_at", { ascending: true });
-  } else if (filter === "completed") {
-    listQuery = listQuery
-      .eq("status", "completed")
-      .order("start_at", { ascending: false });
-  } else if (filter === "cancelled") {
-    listQuery = listQuery
-      .eq("status", "cancelled")
-      .order("start_at", { ascending: false });
-  } else if (filter === "no_show") {
-    listQuery = listQuery
-      .eq("status", "no_show")
-      .order("start_at", { ascending: false });
-  } else {
-    listQuery = listQuery
+    if (filter === "upcoming") {
+      return query
+        .in("status", [...UPCOMING_APPOINTMENT_STATUSES])
+        .gte("start_at", nowIso)
+        .order("start_at", { ascending: true })
+        .limit(100);
+    }
+    if (filter === "pending") {
+      return query
+        .eq("status", "pending")
+        .order("start_at", { ascending: true })
+        .limit(100);
+    }
+    if (filter === "confirmed") {
+      return query
+        .eq("status", "confirmed")
+        .order("start_at", { ascending: true })
+        .limit(100);
+    }
+    if (filter === "completed") {
+      return query
+        .eq("status", "completed")
+        .order("start_at", { ascending: false })
+        .limit(100);
+    }
+    if (filter === "cancelled") {
+      return query
+        .eq("status", "cancelled")
+        .order("start_at", { ascending: false })
+        .limit(100);
+    }
+    if (filter === "no_show") {
+      return query
+        .eq("status", "no_show")
+        .order("start_at", { ascending: false })
+        .limit(100);
+    }
+
+    return query
       .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
-      .order("start_at", { ascending: false });
-  }
+      .order("start_at", { ascending: false })
+      .limit(100);
+  };
 
   const [
     listRes,
@@ -86,12 +107,42 @@ export async function GET(
     completedRes,
     cancelledRes,
   ] = await Promise.all([
-    listQuery.limit(100),
-    supabase
-      .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id)
-      .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+    runWithPaymentColumnsFallback(
+      () =>
+        applyFiltersAndSort(
+          supabase
+            .from("appointments")
+            .select(
+              "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at, checkin_token, payment_required" as "*",
+            )
+            .eq("business_id", business.id)
+            .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+        ),
+      () =>
+        applyFiltersAndSort(
+          supabase
+            .from("appointments")
+            .select(
+              "id, booking_code, customer_name, customer_email, customer_phone, service_name_snapshot, price_snapshot, currency_snapshot, start_at, end_at, status, notes, cancellation_reason, checked_in_at, started_at, completed_at, cancelled_at, created_at",
+            )
+            .eq("business_id", business.id),
+        ),
+    ),
+    countWithPaymentFilterFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES])
+          .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .in("status", [...VISIBLE_APPOINTMENT_STATUSES]),
+    ),
     supabase
       .from("appointments")
       .select("id", { count: "exact", head: true })
@@ -108,11 +159,21 @@ export async function GET(
       .select("id", { count: "exact", head: true })
       .eq("business_id", business.id)
       .eq("status", "completed"),
-    supabase
-      .from("appointments")
-      .select("id", { count: "exact", head: true })
-      .eq("business_id", business.id)
-      .eq("status", "cancelled"),
+    countWithPaymentFilterFallback(
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .eq("status", "cancelled")
+          .or(EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER),
+      () =>
+        supabase
+          .from("appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("business_id", business.id)
+          .eq("status", "cancelled"),
+    ),
   ]);
 
   if (

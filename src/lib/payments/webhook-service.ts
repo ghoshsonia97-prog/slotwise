@@ -1,12 +1,20 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  enqueuePaidBookingConfirmedNotifications,
+  enqueuePaymentFailureAlert,
+  enqueueRefundNotification,
+} from "@/lib/notifications/booking-events";
 import {
   computeSha256Hex,
   verifyRazorpayWebhookSignature,
 } from "@/lib/payments/crypto";
 import type {
   BeginWebhookEventRow,
+  ConfirmPaidAppointmentRow,
   PaymentAdminBridge,
 } from "@/lib/payments/types";
 import { getRazorpayPartnerConfig } from "@/schemas/server-env";
+import type { Database } from "@/types/database";
 
 interface RazorpayWebhookEnvelope {
   entity?: string;
@@ -146,19 +154,59 @@ export async function processRazorpayWebhook(params: {
             ? new Date(envelope.created_at * 1000).toISOString()
             : null;
 
-        const { error: confirmErr } = await params.adminClient.rpc(
-          "confirm_paid_appointment",
-          {
+        const { data: confirmRows, error: confirmErr } =
+          await params.adminClient.rpc("confirm_paid_appointment", {
             p_provider_order_id: orderId,
             p_provider_payment_id: paymentId,
             p_paid_amount_subunits: Number(payment.amount),
             p_paid_currency: String(payment.currency).toUpperCase(),
             p_verified_via: "webhook",
             p_provider_captured_at: capturedAt,
-          },
-        );
+          });
         if (confirmErr) {
           throw new Error(confirmErr.message);
+        }
+
+        const confirmed = (
+          Array.isArray(confirmRows) ? confirmRows[0] : confirmRows
+        ) as ConfirmPaidAppointmentRow | undefined;
+
+        const typedClient =
+          params.adminClient as unknown as SupabaseClient<Database>;
+        if (
+          confirmed?.appointment_id &&
+          confirmed?.business_id &&
+          typeof params.adminClient.from("appointments")?.select === "function"
+        ) {
+          if (confirmed.outcome === "confirmed") {
+            await enqueuePaidBookingConfirmedNotifications(
+              {
+                appointmentId: confirmed.appointment_id,
+                businessId: confirmed.business_id,
+              },
+              typedClient,
+            ).catch((e) =>
+              console.error("[webhooks/razorpay] Booking notify error:", e),
+            );
+          } else if (
+            confirmed.outcome === "amount_mismatch_refund_required" ||
+            confirmed.outcome === "captured_after_expiry" ||
+            confirmed.outcome === "captured_before_expiry_reported_late" ||
+            confirmed.outcome === "capture_timing_unknown"
+          ) {
+            await enqueuePaymentFailureAlert(
+              {
+                appointmentId: confirmed.appointment_id,
+                businessId: confirmed.business_id,
+                idempotencyKey: `payment_failed:${confirmed.payment_order_id}`,
+                reason:
+                  "Your payment hold expired or the captured amount did not match. A refund has been flagged automatically.",
+              },
+              typedClient,
+            ).catch((e) =>
+              console.error("[webhooks/razorpay] Payment alert error:", e),
+            );
+          }
         }
       }
     } else if (eventType === "payment.failed") {
@@ -204,7 +252,7 @@ export async function processRazorpayWebhook(params: {
         const providerEventAt = refund.created_at
           ? new Date(refund.created_at * 1000).toISOString()
           : null;
-        const { error: refundErr } = await params.adminClient.rpc(
+        const { data: refundRows, error: refundErr } = await params.adminClient.rpc(
           "record_payment_refund_outcome",
           {
             p_payment_order_id: null,
@@ -225,6 +273,32 @@ export async function processRazorpayWebhook(params: {
             finalStatus = "ignored";
           } else {
             throw new Error(refundErr.message);
+          }
+        } else {
+          const attempt = (
+            Array.isArray(refundRows) ? refundRows[0] : refundRows
+          ) as { business_id?: string; appointment_id?: string } | undefined;
+          const typedClient =
+            params.adminClient as unknown as SupabaseClient<Database>;
+          if (
+            attempt?.business_id &&
+            attempt?.appointment_id &&
+            typeof params.adminClient.from("appointments")?.select === "function"
+          ) {
+            await enqueueRefundNotification(
+              {
+                businessId: attempt.business_id,
+                appointmentId: attempt.appointment_id,
+                providerRefundId: refund.id,
+                status:
+                  eventType === "refund.processed" ? "processed" : "failed",
+                amountSubunits: Number(refund.amount),
+                currency: String(refund.currency).toUpperCase(),
+              },
+              typedClient,
+            ).catch((e) =>
+              console.error("[webhooks/razorpay] Refund notify error:", e),
+            );
           }
         }
       }

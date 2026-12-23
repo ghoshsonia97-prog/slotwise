@@ -11,7 +11,11 @@ export type NotificationTemplateName =
   | "owner_new_booking"
   | "owner_pending_request"
   | "owner_booking_cancelled"
-  | "owner_upcoming_reminder";
+  | "owner_upcoming_reminder"
+  | "payment_failed"
+  | "payment_refund_processed"
+  | "payment_refund_failed"
+  | "staff_invite";
 
 export interface EmailRenderContext {
   appUrl: string;
@@ -36,6 +40,11 @@ export interface EmailRenderContext {
   cancellationReason?: string | null;
   notes?: string | null;
   reminderWindow?: "24h" | "1h" | string;
+  inviteAcceptUrl?: string | null;
+  inviteRole?: string | null;
+  inviteExpiresAt?: string | null;
+  paymentAmountDisplay?: string | null;
+  paymentFailureReason?: string | null;
 }
 
 export interface RenderedEmail {
@@ -315,7 +324,95 @@ function buildTemplateCopy(
         statusText: "Confirmed",
       };
     }
+
+    case "payment_failed":
+      return {
+        audience: "customer",
+        badgeLabel: "Payment Attention",
+        badgeBg: "#FEF2F2",
+        badgeFg: "#991B1B",
+        subject: `Payment issue for ${ctx.serviceName} at ${ctx.businessName} (${ctx.bookingCode})`,
+        heading: "Payment could not confirm your booking",
+        intro:
+          ctx.paymentFailureReason ??
+          `${customerGreeting} your payment for ${ctx.serviceName} at ${ctx.businessName} could not be applied to your booking hold.`,
+        ctaLabel: "Browse Available Times",
+        ctaUrl: ctx.businessSlug ? `${baseUrl}/b/${ctx.businessSlug}` : baseUrl,
+        statusText: "Payment Failed / Refunded",
+      };
+
+    case "payment_refund_processed":
+      return {
+        audience: "customer",
+        badgeLabel: "Refund Processed",
+        badgeBg: "#ECFDF5",
+        badgeFg: "#065F46",
+        subject: `Refund processed for ${ctx.bookingCode} — ${ctx.businessName}`,
+        heading: "Your refund has been processed",
+        intro: `${customerGreeting} a refund${ctx.paymentAmountDisplay ? ` of ${ctx.paymentAmountDisplay}` : ""} for reservation ${ctx.bookingCode} with ${ctx.businessName} has been processed.`,
+        ctaLabel: "View My Account",
+        ctaUrl: `${baseUrl}/account`,
+        statusText: "Refund Processed",
+      };
+
+    case "payment_refund_failed":
+      return {
+        audience: "owner",
+        badgeLabel: "Refund Failed",
+        badgeBg: "#FEF2F2",
+        badgeFg: "#991B1B",
+        subject: `Action required: Refund failed for ${ctx.bookingCode} (${ctx.businessName})`,
+        heading: "A merchant refund attempt failed",
+        intro:
+          ctx.paymentFailureReason ??
+          `A Razorpay refund attempt for ${ctx.bookingCode} failed and requires merchant review.`,
+        ctaLabel: "Review Payments",
+        ctaUrl: ctx.businessId
+          ? `${baseUrl}/dashboard/${ctx.businessId}/settings`
+          : `${baseUrl}/dashboard`,
+        statusText: "Refund Failed",
+      };
+
+    case "staff_invite": {
+      const roleLabel = ctx.inviteRole === "owner" ? "Owner" : "Staff";
+      return {
+        audience: "customer",
+        badgeLabel: `${roleLabel} Invitation`,
+        badgeBg: "#ECFDF5",
+        badgeFg: "#065F46",
+        subject: `You're invited to join ${ctx.businessName} on Slotwise`,
+        heading: `Join ${ctx.businessName} on Slotwise`,
+        intro: `You have been invited to join ${ctx.businessName} as a ${roleLabel.toLowerCase()} team member.${ctx.inviteExpiresAt ? ` This invitation expires on ${ctx.inviteExpiresAt}.` : ""}`,
+        ctaLabel: "Accept Invitation",
+        ctaUrl: ctx.inviteAcceptUrl || `${baseUrl}/invites/accept`,
+        statusText: `${roleLabel} Invitation`,
+      };
+    }
   }
+}
+
+export function renderAuthVerificationEmail(params: {
+  appUrl: string;
+  actionUrl: string;
+  fullName?: string | null;
+}): RenderedEmail {
+  const greeting = params.fullName?.trim() ? `Hi ${params.fullName.trim()},` : "Hello,";
+  const safeUrl = escapeHtml(params.actionUrl);
+  const subject = "Verify your Slotwise email address";
+  const html = `<!DOCTYPE html><html lang="en"><body style="margin:0;padding:24px;background:#F7F5EF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,sans-serif;color:#1C1917;"><div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E7E5E4;border-radius:12px;padding:28px;"><p style="margin:0 0 8px 0;font-size:13px;font-weight:700;color:#1B4332;">Slotwise</p><h1 style="margin:0 0 12px 0;font-size:20px;">Verify your email address</h1><p style="margin:0 0 20px 0;font-size:14px;line-height:1.6;color:#44403C;">${escapeHtml(greeting)} confirm your email address to activate your Slotwise account and register or manage businesses.</p><a href="${safeUrl}" style="display:inline-block;background:#1B4332;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:600;padding:11px 20px;border-radius:8px;">Verify Email</a><p style="margin:18px 0 0 0;font-size:12px;color:#78716C;word-break:break-all;">Direct link: ${safeUrl}</p></div></body></html>`;
+  const text = `Slotwise — Verify your email address\n\n${greeting} open the link below to verify your Slotwise account:\n${params.actionUrl}`;
+  return { subject, html, text };
+}
+
+export function renderPasswordResetEmail(params: {
+  appUrl: string;
+  actionUrl: string;
+}): RenderedEmail {
+  const safeUrl = escapeHtml(params.actionUrl);
+  const subject = "Reset your Slotwise password";
+  const html = `<!DOCTYPE html><html lang="en"><body style="margin:0;padding:24px;background:#F7F5EF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,sans-serif;color:#1C1917;"><div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E7E5E4;border-radius:12px;padding:28px;"><p style="margin:0 0 8px 0;font-size:13px;font-weight:700;color:#1B4332;">Slotwise</p><h1 style="margin:0 0 12px 0;font-size:20px;">Reset your password</h1><p style="margin:0 0 20px 0;font-size:14px;line-height:1.6;color:#44403C;">We received a request to reset your Slotwise password. Use the secure button below to choose a new password. If you did not request this, you can safely ignore this email.</p><a href="${safeUrl}" style="display:inline-block;background:#1B4332;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:600;padding:11px 20px;border-radius:8px;">Reset Password</a><p style="margin:18px 0 0 0;font-size:12px;color:#78716C;word-break:break-all;">Direct link: ${safeUrl}</p></div></body></html>`;
+  const text = `Slotwise — Reset your password\n\nOpen the secure link below to set a new password:\n${params.actionUrl}`;
+  return { subject, html, text };
 }
 
 export function renderNotificationEmail(

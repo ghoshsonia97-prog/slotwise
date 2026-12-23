@@ -40,6 +40,14 @@ export function isValidEmailAddress(email: string | null | undefined): boolean {
   return emailAddressSchema.safeParse(email).success;
 }
 
+export function isResendConfigured(): boolean {
+  if (typeof window !== "undefined") return false;
+  return Boolean(
+    process.env.RESEND_API_KEY?.trim() &&
+      process.env.RESEND_FROM_EMAIL?.trim(),
+  );
+}
+
 function assertServerOnly() {
   if (typeof window !== "undefined") {
     throw new Error("Resend email delivery must execute strictly on the server.");

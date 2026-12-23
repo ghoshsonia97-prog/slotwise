@@ -85,8 +85,9 @@ export async function enqueueBookingCreatedNotifications(
     ? ownerCtx.notifyPendingRequest
     : ownerCtx.notifyNewBooking;
 
+  let duplicateOutbox = false;
   if (ownerCtx.recipientEmail && shouldEmailOwner) {
-    await enqueueNotificationEvent(
+    const enqueueRes = await enqueueNotificationEvent(
       {
         idempotencyKey: `owner_booking_created:${params.appointmentId}`,
         recipientEmail: ownerCtx.recipientEmail,
@@ -106,18 +107,21 @@ export async function enqueueBookingCreatedNotifications(
       },
       admin,
     );
+    duplicateOutbox = Boolean(enqueueRes.duplicate);
   }
 
-  await admin.from("notifications").insert({
-    user_id: ownerCtx.ownerId,
-    business_id: params.businessId,
-    type: isPending ? "owner_pending_request" : "owner_new_booking",
-    title: isPending
-      ? "Booking request awaiting approval"
-      : "New booking confirmed",
-    body: `${params.customerName} booked ${params.serviceName} (${params.bookingCode}).`,
-    action_url: `/dashboard/${params.businessId}/appointments`,
-  });
+  if (!duplicateOutbox) {
+    await admin.from("notifications").insert({
+      user_id: ownerCtx.ownerId,
+      business_id: params.businessId,
+      type: isPending ? "owner_pending_request" : "owner_new_booking",
+      title: isPending
+        ? "Booking request awaiting approval"
+        : "New booking confirmed",
+      body: `${params.customerName} booked ${params.serviceName} (${params.bookingCode}).`,
+      action_url: `/dashboard/${params.businessId}/appointments`,
+    });
+  }
 }
 
 /**
@@ -244,6 +248,171 @@ export async function enqueueAppointmentStatusNotifications(
         admin,
       );
     }
+  }
+}
+
+export async function enqueuePaidBookingConfirmedNotifications(
+  params: {
+    appointmentId: string;
+    businessId: string;
+  },
+  adminClient?: SupabaseClient<Database>,
+): Promise<void> {
+  const admin = adminClient ?? createSupabaseAdminClient();
+  const { data: apt } = await admin
+    .from("appointments")
+    .select(
+      "id, business_id, booking_code, service_name_snapshot, start_at, status, customer_name",
+    )
+    .eq("id", params.appointmentId)
+    .eq("business_id", params.businessId)
+    .maybeSingle();
+
+  if (!apt || isPendingPaymentStatus(apt.status)) {
+    return;
+  }
+
+  await enqueueBookingCreatedNotifications(
+    {
+      appointmentId: apt.id,
+      businessId: apt.business_id,
+      bookingCode: apt.booking_code,
+      serviceName: apt.service_name_snapshot,
+      startAt: apt.start_at,
+      status: apt.status,
+      customerName: apt.customer_name,
+    },
+    admin,
+  );
+}
+
+export async function enqueuePaymentFailureAlert(
+  params: {
+    appointmentId: string;
+    businessId: string;
+    idempotencyKey: string;
+    reason: string;
+  },
+  adminClient?: SupabaseClient<Database>,
+): Promise<void> {
+  const admin = adminClient ?? createSupabaseAdminClient();
+  const [{ data: apt }, ownerCtx] = await Promise.all([
+    admin
+      .from("appointments")
+      .select(
+        "id, business_id, customer_id, customer_name, customer_email, service_name_snapshot, booking_code, start_at, end_at, status",
+      )
+      .eq("id", params.appointmentId)
+      .eq("business_id", params.businessId)
+      .maybeSingle(),
+    resolveOwnerRecipientEmail(admin, params.businessId),
+  ]);
+
+  if (!apt || !ownerCtx || !isValidEmailAddress(apt.customer_email)) {
+    return;
+  }
+
+  await enqueueNotificationEvent(
+    {
+      idempotencyKey: params.idempotencyKey,
+      recipientEmail: apt.customer_email,
+      templateName: "payment_failed",
+      payload: {
+        appointmentId: apt.id,
+        businessId: params.businessId,
+        bookingCode: apt.booking_code,
+        businessName: ownerCtx.businessName,
+        businessSlug: ownerCtx.businessSlug,
+        serviceName: apt.service_name_snapshot,
+        startAt: apt.start_at,
+        endAt: apt.end_at,
+        timezone: ownerCtx.timezone,
+        status: apt.status,
+        customerName: apt.customer_name,
+        paymentFailureReason: params.reason,
+      },
+    },
+    admin,
+  );
+}
+
+export async function enqueueRefundNotification(
+  params: {
+    businessId: string;
+    appointmentId: string;
+    providerRefundId: string;
+    status: "processed" | "failed";
+    amountSubunits: number;
+    currency: string;
+    reason?: string | null;
+  },
+  adminClient?: SupabaseClient<Database>,
+): Promise<void> {
+  const admin = adminClient ?? createSupabaseAdminClient();
+  const [{ data: apt }, ownerCtx] = await Promise.all([
+    admin
+      .from("appointments")
+      .select(
+        "id, customer_id, customer_name, customer_email, service_name_snapshot, booking_code, start_at, end_at, status",
+      )
+      .eq("id", params.appointmentId)
+      .eq("business_id", params.businessId)
+      .maybeSingle(),
+    resolveOwnerRecipientEmail(admin, params.businessId),
+  ]);
+
+  if (!apt || !ownerCtx) return;
+
+  const amountDisplay = `${(params.amountSubunits / 100).toFixed(2)} ${params.currency.toUpperCase()}`;
+
+  if (params.status === "processed" && isValidEmailAddress(apt.customer_email)) {
+    await enqueueNotificationEvent(
+      {
+        idempotencyKey: `refund_processed:${params.providerRefundId}`,
+        recipientEmail: apt.customer_email,
+        templateName: "payment_refund_processed",
+        payload: {
+          appointmentId: apt.id,
+          businessId: params.businessId,
+          bookingCode: apt.booking_code,
+          businessName: ownerCtx.businessName,
+          businessSlug: ownerCtx.businessSlug,
+          serviceName: apt.service_name_snapshot,
+          startAt: apt.start_at,
+          endAt: apt.end_at,
+          timezone: ownerCtx.timezone,
+          status: apt.status,
+          customerName: apt.customer_name,
+          paymentAmountDisplay: amountDisplay,
+        },
+      },
+      admin,
+    );
+  } else if (params.status === "failed" && ownerCtx.recipientEmail) {
+    await enqueueNotificationEvent(
+      {
+        idempotencyKey: `refund_failed:${params.providerRefundId}`,
+        recipientEmail: ownerCtx.recipientEmail,
+        templateName: "payment_refund_failed",
+        payload: {
+          appointmentId: apt.id,
+          businessId: params.businessId,
+          bookingCode: apt.booking_code,
+          businessName: ownerCtx.businessName,
+          businessSlug: ownerCtx.businessSlug,
+          serviceName: apt.service_name_snapshot,
+          startAt: apt.start_at,
+          endAt: apt.end_at,
+          timezone: ownerCtx.timezone,
+          status: apt.status,
+          customerName: apt.customer_name,
+          paymentAmountDisplay: amountDisplay,
+          paymentFailureReason:
+            params.reason ?? "Razorpay marked the refund attempt as failed.",
+        },
+      },
+      admin,
+    );
   }
 }
 

@@ -488,6 +488,144 @@ function makeMockDatabase() {
     audit_logs: [],
     in_app_notifications: [],
     notification_outbox: [],
+    platform_billing_settings: [
+      {
+        id: true,
+        default_trial_days: 14,
+        grace_period_days: 3,
+        enforce_plan_limits: false,
+        updated_at: "2026-12-20T00:00:00Z",
+      },
+    ],
+    subscription_plans: [
+      {
+        id: "plan-starter",
+        slug: "starter",
+        name: "Starter",
+        description: "Essential scheduling for solo practitioners.",
+        monthly_price_subunits: 0,
+        annual_price_subunits: 0,
+        currency: "INR",
+        is_public: true,
+        is_active: true,
+        is_custom_starting_at: false,
+        sort_order: 1,
+        features: ["One business account", "Up to 50 appointments per month"],
+        entitlements: {
+          max_monthly_appointments: 50,
+          max_staff_members: 1,
+          analytics_tier: "basic",
+          custom_branding: false,
+          automated_reminders: false,
+          priority_support: false,
+        },
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "plan-pro",
+        slug: "professional",
+        name: "Professional",
+        description: "Daily operations, reminders, and performance tracking.",
+        monthly_price_subunits: 49900,
+        annual_price_subunits: 499000,
+        currency: "INR",
+        is_public: true,
+        is_active: true,
+        is_custom_starting_at: false,
+        sort_order: 2,
+        features: ["Everything in Starter", "Unlimited appointments (fair-use)"],
+        entitlements: {
+          max_monthly_appointments: null,
+          max_staff_members: 3,
+          analytics_tier: "standard",
+          custom_branding: true,
+          automated_reminders: true,
+          priority_support: false,
+        },
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "plan-plus",
+        slug: "business_plus",
+        name: "Business Plus",
+        description: "Multi-staff scheduling and advanced revenue analytics.",
+        monthly_price_subunits: 99900,
+        annual_price_subunits: 999000,
+        currency: "INR",
+        is_public: true,
+        is_active: true,
+        is_custom_starting_at: false,
+        sort_order: 3,
+        features: ["Everything in Professional", "Advanced analytics"],
+        entitlements: {
+          max_monthly_appointments: null,
+          max_staff_members: 15,
+          analytics_tier: "advanced",
+          custom_branding: true,
+          automated_reminders: true,
+          priority_support: true,
+        },
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "plan-custom",
+        slug: "custom",
+        name: "Custom",
+        description: "Tailored multi-desk deployments and workflows.",
+        monthly_price_subunits: 199900,
+        annual_price_subunits: 1999000,
+        currency: "INR",
+        is_public: true,
+        is_active: true,
+        is_custom_starting_at: true,
+        sort_order: 4,
+        features: ["Custom staff & booking allowances"],
+        entitlements: {
+          max_monthly_appointments: null,
+          max_staff_members: null,
+          analytics_tier: "custom",
+          custom_branding: true,
+          automated_reminders: true,
+          priority_support: true,
+        },
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ],
+    business_subscriptions: [
+      {
+        id: "sub-e2e-1",
+        business_id: BIZ_ID,
+        owner_id: OWNER_USER_ID,
+        plan_id: "plan-starter",
+        pending_plan_id: null,
+        billing_interval: "monthly",
+        status: "active",
+        trial_starts_at: null,
+        trial_ends_at: null,
+        current_period_start: null,
+        current_period_end: null,
+        grace_ends_at: null,
+        cancel_at_period_end: false,
+        cancelled_at: null,
+        expired_at: null,
+        provider: null,
+        provider_subscription_id: null,
+        admin_notes: null,
+        last_override_by: null,
+        last_override_at: null,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ],
+    owner_trial_history: [],
+    subscription_invoices: [],
+    subscription_payment_attempts: [],
+    business_referrals: [],
+    referral_conversions: [],
   };
 
   return { users, tables };
@@ -702,6 +840,226 @@ function startMockSupabaseServer(db: ReturnType<typeof makeMockDatabase>): Promi
           };
           db.tables.appointments.push(created);
           sendJson(200, created);
+          return;
+        }
+        if (fnName === "start_business_trial") {
+          const body = bodyStr ? JSON.parse(bodyStr) : {};
+          const existingTrial = db.tables.owner_trial_history.find(
+            (t) => t.owner_id === body.p_owner_id,
+          );
+          if (existingTrial) {
+            sendJson(200, [
+              {
+                started: false,
+                reason: "owner_trial_already_used",
+                subscription_id: null,
+                trial_ends_at: null,
+              },
+            ]);
+            return;
+          }
+          const trialEnds = new Date(Date.now() + 14 * 86400_000).toISOString();
+          db.tables.owner_trial_history.push({
+            owner_id: body.p_owner_id,
+            first_trial_business_id: body.p_business_id,
+            trial_plan_slug: "professional",
+            trial_started_at: new Date().toISOString(),
+            trial_ends_at: trialEnds,
+          });
+          const sub = db.tables.business_subscriptions.find(
+            (s) => s.business_id === body.p_business_id,
+          );
+          if (sub) {
+            sub.plan_id = "plan-pro";
+            sub.status = "trialing";
+            sub.trial_ends_at = trialEnds;
+          }
+          sendJson(200, [
+            {
+              started: true,
+              reason: "started",
+              subscription_id: sub?.id ?? "sub-e2e-1",
+              trial_ends_at: trialEnds,
+            },
+          ]);
+          return;
+        }
+        if (fnName === "request_subscription_plan_change") {
+          const body = bodyStr ? JSON.parse(bodyStr) : {};
+          const plan = db.tables.subscription_plans.find(
+            (p) => p.slug === body.p_plan_slug && p.is_active === true,
+          );
+          const sub = db.tables.business_subscriptions.find(
+            (s) => s.business_id === body.p_business_id,
+          );
+          if (!plan || !sub) {
+            sendJson(404, { code: "P0002", message: "PLAN_NOT_FOUND" });
+            return;
+          }
+          const price =
+            body.p_billing_interval === "annual"
+              ? Number(plan.annual_price_subunits)
+              : Number(plan.monthly_price_subunits);
+          if (price === 0) {
+            sub.plan_id = plan.id;
+            sub.pending_plan_id = null;
+            sub.billing_interval = body.p_billing_interval;
+            sub.status = "active";
+            sendJson(200, [
+              {
+                outcome: "activated_free",
+                status: "active",
+                invoice_id: null,
+                invoice_number: null,
+                reused_invoice: false,
+              },
+            ]);
+            return;
+          }
+          const nextStatus =
+            sub.status === "trialing" || sub.status === "active"
+              ? sub.status
+              : "incomplete";
+          const existing = db.tables.subscription_invoices.find(
+            (i) =>
+              i.business_id === body.p_business_id &&
+              i.subscription_id === sub.id &&
+              i.plan_id === plan.id &&
+              i.billing_interval === body.p_billing_interval &&
+              Number(i.amount_subunits) === price &&
+              i.status === "open",
+          );
+          let invId = existing?.id ?? null;
+          let invNumber = existing?.invoice_number ?? null;
+          const reused = Boolean(existing);
+          if (!reused) {
+            invId = `inv-e2e-${Date.now()}`;
+            invNumber = String(body.p_invoice_number);
+            db.tables.subscription_invoices.push({
+              id: invId,
+              invoice_number: invNumber,
+              business_id: body.p_business_id,
+              subscription_id: sub.id,
+              plan_id: plan.id,
+              billing_interval: body.p_billing_interval,
+              amount_subunits: price,
+              currency: String(plan.currency ?? "INR"),
+              status: "open",
+              issued_at: new Date().toISOString(),
+              paid_at: null,
+              period_start: null,
+              period_end: null,
+            });
+          }
+          sub.pending_plan_id = plan.id;
+          sub.billing_interval = body.p_billing_interval;
+          sub.status = nextStatus;
+          sendJson(200, [
+            {
+              outcome: "pending_payment_verification",
+              status: nextStatus,
+              invoice_id: invId,
+              invoice_number: invNumber,
+              reused_invoice: reused,
+            },
+          ]);
+          return;
+        }
+        if (fnName === "accept_staff_invite_with_quota") {
+          const body = bodyStr ? JSON.parse(bodyStr) : {};
+          const invite = db.tables.staff_invites.find(
+            (i) => i.token_hash === body.p_token_hash,
+          );
+          if (!invite) {
+            sendJson(200, [
+              {
+                outcome: "NOT_FOUND",
+                status_code: 404,
+                message: "Invitation not found or invalid.",
+                business_id: null,
+                business_name: null,
+                business_owner_id: null,
+                member_id: null,
+                invite_id: null,
+                role: null,
+                resolved_display_name: null,
+              },
+            ]);
+            return;
+          }
+          const biz = db.tables.businesses.find((b) => b.id === invite.business_id);
+          const settings = db.tables.platform_billing_settings[0];
+          if (settings?.enforce_plan_limits && biz) {
+            const sub = db.tables.business_subscriptions.find(
+              (s) => s.business_id === biz.id,
+            );
+            const plan =
+              db.tables.subscription_plans.find((p) => p.id === sub?.plan_id) ??
+              db.tables.subscription_plans.find((p) => p.slug === "starter");
+            const seatLimit = (plan?.entitlements as { max_staff_members?: number | null } | undefined)?.max_staff_members ?? null;
+            const activeCount = db.tables.business_members.filter(
+              (m) => m.business_id === biz.id && m.is_active === true,
+            ).length;
+            if (seatLimit !== null && activeCount >= seatLimit) {
+              sendJson(200, [
+                {
+                  outcome: "POLICY_VIOLATION",
+                  status_code: 403,
+                  message: "This business has reached its team seat limit.",
+                  business_id: biz.id,
+                  business_name: biz.name,
+                  business_owner_id: biz.owner_id,
+                  member_id: null,
+                  invite_id: invite.id,
+                  role: invite.role,
+                  resolved_display_name: null,
+                },
+              ]);
+              return;
+            }
+          }
+          const existingMember = db.tables.business_members.find(
+            (m) => m.business_id === invite.business_id && m.user_id === body.p_user_id,
+          );
+          const displayName =
+            String(body.p_display_name ?? "").trim() ||
+            String(body.p_user_email ?? "").split("@")[0] ||
+            "Team Member";
+          invite.status = "accepted";
+          invite.accepted_by = body.p_user_id;
+          invite.accepted_at = new Date().toISOString();
+          let memberId: string;
+          if (existingMember) {
+            existingMember.is_active = true;
+            existingMember.role = invite.role;
+            existingMember.display_name = displayName;
+            memberId = String(existingMember.id);
+          } else {
+            memberId = `member-e2e-${Date.now()}`;
+            db.tables.business_members.push({
+              id: memberId,
+              business_id: invite.business_id,
+              user_id: body.p_user_id,
+              role: invite.role,
+              display_name: displayName,
+              is_active: true,
+              created_at: new Date().toISOString(),
+            });
+          }
+          sendJson(200, [
+            {
+              outcome: "ACCEPTED",
+              status_code: 200,
+              message: "Invitation accepted.",
+              business_id: biz?.id ?? invite.business_id,
+              business_name: biz?.name ?? "Business",
+              business_owner_id: biz?.owner_id ?? null,
+              member_id: memberId,
+              invite_id: invite.id,
+              role: invite.role,
+              resolved_display_name: displayName,
+            },
+          ]);
           return;
         }
         sendJson(200, []);
@@ -1287,5 +1645,54 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
       `${BASE_URL}/api/v1/businesses/${OTHER_BIZ_ID}/appointments`,
     );
     expect([403, 404]).toContain(crossTenantRes.status());
+  });
+
+  test("7. SaaS Pricing page, Owner Billing/Trial/Referral, Admin SaaS & Plan config, and mobile responsiveness", async ({
+    page,
+    context,
+  }) => {
+    await guardAgainstExternalSupabase(context);
+
+    // 1. Public /pricing page with monthly/annual toggle + mobile check
+    await page.goto(`${BASE_URL}/pricing`);
+    await expect(
+      page.getByRole("heading", { name: /Predictable scheduling plans/i }),
+    ).toBeVisible();
+    await expect(page.getByText("₹499").first()).toBeVisible();
+    await page.getByRole("button", { name: /Annual billing/i }).click();
+    await expect(page.getByText("₹4,990").first()).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const pricingOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1,
+    );
+    expect(pricingOverflow).toBe(false);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 2. Owner Overview + Billing & Plan management + Trial + Referral code
+    await setAuthCookie(context, "token-owner", "owner@greenleaf.example", OWNER_USER_ID);
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}`);
+    await expect(page.getByText(/Plan:\s*Starter/i)).toBeVisible();
+    await expect(page.getByText(/Verified Collected vs\. Refunded/i)).toBeVisible();
+
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}/billing`);
+    await expect(page.getByText(/Current Plan:\s*Starter/i)).toBeVisible();
+    await page.getByRole("button", { name: /Start 14-Day Pro Trial/i }).click();
+    await expect(page.getByText(/Current Plan:\s*Professional/i)).toBeVisible();
+
+    // Paid upgrade creates open invoice while billing gateway disabled
+    await page.getByRole("button", { name: /Request Business Plus/i }).click();
+    await expect(page.getByRole("cell", { name: /^SW-/ }).first()).toBeVisible();
+
+    // Referral code generation
+    await page.getByRole("button", { name: /Generate Referral Code/i }).click();
+    await expect(page.getByText(/Referred/i).first()).toBeVisible();
+
+    // 3. Admin SaaS & Plans management
+    await setAuthCookie(context, "token-admin", "admin@slotwise.example", ADMIN_USER_ID);
+    await page.goto(`${BASE_URL}/admin`);
+    await page.getByRole("tab", { name: /SaaS & Plans/i }).click();
+    await expect(page.getByText(/MRR \/ ARR/i)).toBeVisible();
+    await expect(page.getByText(/Business Subscriptions & Manual Activations/i)).toBeVisible();
   });
 });

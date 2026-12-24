@@ -2,6 +2,9 @@ import type { NextRequest } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { requireApiPlatformAdmin } from "@/lib/auth/guards";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { isSubscriptionSchemaMissingError } from "@/lib/subscriptions/entitlements";
+import { startBusinessTrial } from "@/lib/subscriptions/lifecycle";
+import { markReferralActivatedIfEligible } from "@/lib/subscriptions/referrals";
 import { adminUpdateBusinessStatusSchema } from "@/schemas/admin";
 import { uuidSchema } from "@/schemas/common";
 
@@ -98,6 +101,24 @@ export async function PATCH(
   const isNowLive = nextStatus === "active" && Boolean(updated.is_published);
 
   const admin = createSupabaseAdminClient();
+  if (nextStatus === "active") {
+    await markReferralActivatedIfEligible(admin, existing.id);
+    try {
+      await startBusinessTrial(admin, {
+        businessId: existing.id,
+        ownerId: existing.owner_id,
+        planSlug: "professional",
+      });
+    } catch (trialErr) {
+      const msg = trialErr instanceof Error ? trialErr.message : "";
+      if (
+        !isSubscriptionSchemaMissingError({ message: msg }) &&
+        !msg.includes("does not exist")
+      ) {
+        console.error("[admin/status] Trial start notice:", msg);
+      }
+    }
+  }
   await Promise.all([
     admin.from("audit_logs").insert({
       business_id: existing.id,

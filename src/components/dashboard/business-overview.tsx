@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CalendarX2,
   Clock,
+  CreditCard,
   Globe,
   Inbox,
   Lock,
@@ -13,12 +14,18 @@ import {
   MapPin,
   Phone,
   Settings,
+  Sparkles,
   Wrench,
 } from "lucide-react";
 import {
   BookingActivityChart,
   type ActivityDayPoint,
 } from "@/components/dashboard/booking-activity-chart";
+import { EnhancedAnalyticsSection } from "@/components/dashboard/enhanced-analytics-section";
+import type {
+  BusinessEnhancedAnalytics,
+  BusinessSubscriptionOverview,
+} from "@/lib/subscriptions/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -72,6 +79,8 @@ interface BusinessOverviewProps {
       "day_of_week" | "is_closed" | "open_time" | "close_time"
     >
   >;
+  subscriptionOverview?: BusinessSubscriptionOverview;
+  enhancedAnalytics?: BusinessEnhancedAnalytics;
 }
 
 function formatInTimezone(iso: string, timeZone: string): string {
@@ -94,6 +103,8 @@ export function BusinessOverview({
   activityChart,
   upcomingAppointments,
   hours,
+  subscriptionOverview,
+  enhancedAnalytics,
 }: BusinessOverviewProps) {
   const isVerified = business.status === "active";
   const statusInfo = BUSINESS_STATUS_BADGE[business.status];
@@ -198,6 +209,63 @@ export function BusinessOverview({
         </Button>
       </div>
 
+      {/* Subscription Overview Banner */}
+      {subscriptionOverview && (
+        <Card className="border-border bg-card">
+          <CardContent className="flex flex-col justify-between gap-4 py-4 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary">
+                  <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                  Plan: {subscriptionOverview.effectivePlan.name}
+                </span>
+                <Badge variant="outline" className="capitalize text-[11px]">
+                  {subscriptionOverview.subscription?.status ?? "active"}
+                </Badge>
+                {subscriptionOverview.trialDaysRemaining !== null && (
+                  <Badge className="bg-accent text-accent-foreground text-[11px]">
+                    <Sparkles className="mr-1 h-3 w-3" />
+                    {subscriptionOverview.trialDaysRemaining}d trial left
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Monthly bookings:{" "}
+                <span className="font-medium text-foreground tabular-nums">
+                  {subscriptionOverview.usage.monthlyAppointments}
+                  {" / "}
+                  {subscriptionOverview.entitlements.max_monthly_appointments ??
+                    "Unlimited"}
+                </span>
+                {" · "}Active staff:{" "}
+                <span className="font-medium text-foreground tabular-nums">
+                  {subscriptionOverview.usage.activeStaffCount}
+                  {" / "}
+                  {subscriptionOverview.entitlements.max_staff_members ??
+                    "Unlimited"}
+                </span>
+                {subscriptionOverview.subscription?.current_period_end && (
+                  <>
+                    {" · "}Cycle ends{" "}
+                    {new Date(
+                      subscriptionOverview.subscription.current_period_end,
+                    ).toLocaleDateString("en-IN")}
+                  </>
+                )}
+              </p>
+            </div>
+            <Button variant="outline" size="sm" asChild className="shrink-0">
+              <Link href={`/dashboard/${business.id}/billing`}>
+                {subscriptionOverview.effectivePlan.slug === "starter"
+                  ? "Upgrade / Manage Plan"
+                  : "Manage Billing"}
+                <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Real-Data KPI Row */}
       <section
         aria-label="Appointment statistics"
@@ -280,6 +348,11 @@ export function BusinessOverview({
           </CardContent>
         </Card>
       </div>
+
+      {/* Enhanced Business & Revenue Analytics */}
+      {enhancedAnalytics && (
+        <EnhancedAnalyticsSection analytics={enhancedAnalytics} />
+      )}
 
       {/* Upcoming Appointments & Business Profile Summary */}
       <div className="grid gap-6 lg:grid-cols-3">

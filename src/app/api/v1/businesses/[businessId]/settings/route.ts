@@ -6,6 +6,7 @@ import {
 } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { loadBusinessSubscriptionOverview } from "@/lib/subscriptions/entitlements";
 import { updateBusinessSettingsSchema } from "@/schemas/business";
 
 const SETTINGS_FIELD_LABELS: Record<string, string> = {
@@ -35,6 +36,9 @@ const SETTINGS_FIELD_LABELS: Record<string, string> = {
   notifyOwnerUpcomingReminder: "Owner upcoming reminders",
   sendCustomer24hReminder: "Customer 24h reminders",
   sendCustomer1hReminder: "Customer 1h reminders",
+  brandColor: "Brand accent color",
+  storefrontTagline: "Storefront tagline",
+  storefrontLayout: "Storefront layout",
 };
 
 const POLICY_INPUT_KEYS = [
@@ -154,6 +158,32 @@ export async function PATCH(
     );
   }
 
+  const admin = createSupabaseAdminClient();
+  const hasBrandingUpdates =
+    input.brandColor !== undefined ||
+    input.storefrontTagline !== undefined ||
+    input.storefrontLayout !== undefined;
+
+  if (hasBrandingUpdates) {
+    const overview = await loadBusinessSubscriptionOverview(
+      admin,
+      business.id,
+      business.owner_id,
+      business.timezone,
+    );
+    if (
+      overview.schemaReady &&
+      overview.settings.enforce_plan_limits &&
+      !overview.entitlements.custom_branding
+    ) {
+      return apiError(
+        "POLICY_VIOLATION",
+        "Custom storefront branding requires a Professional or higher subscription plan.",
+        403,
+      );
+    }
+  }
+
   const { data: category, error: catError } = await supabase
     .from("categories")
     .select("id")
@@ -182,6 +212,13 @@ export async function PATCH(
     state: input.state,
     postal_code: input.postalCode,
     country: input.country,
+    ...(input.brandColor !== undefined ? { brand_color: input.brandColor } : {}),
+    ...(input.storefrontTagline !== undefined
+      ? { storefront_tagline: input.storefrontTagline }
+      : {}),
+    ...(input.storefrontLayout !== undefined
+      ? { storefront_layout: input.storefrontLayout }
+      : {}),
     ...(business.status === "active"
       ? {
           ...(input.slotIntervalMinutes !== undefined
@@ -248,12 +285,27 @@ export async function PATCH(
       : {}),
   };
 
-  const { data: updatedBusiness, error: updateError } = await supabase
+  let { data: updatedBusiness, error: updateError } = await supabase
     .from("businesses")
     .update(updatePayload)
     .eq("id", business.id)
     .select("*")
     .single();
+
+  if (updateError?.code === "42703") {
+    const fallbackPayload = { ...updatePayload };
+    delete (fallbackPayload as Record<string, unknown>).brand_color;
+    delete (fallbackPayload as Record<string, unknown>).storefront_tagline;
+    delete (fallbackPayload as Record<string, unknown>).storefront_layout;
+    const fallback = await supabase
+      .from("businesses")
+      .update(fallbackPayload)
+      .eq("id", business.id)
+      .select("*")
+      .single();
+    updatedBusiness = fallback.data;
+    updateError = fallback.error;
+  }
 
   if (updateError) {
     return apiError(
@@ -263,7 +315,6 @@ export async function PATCH(
     );
   }
 
-  const admin = createSupabaseAdminClient();
   await admin.from("audit_logs").insert({
     business_id: business.id,
     actor_id: user.id,

@@ -7,6 +7,7 @@ import {
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { attributeBusinessReferral } from "@/lib/subscriptions/referrals";
 import { createBusinessSchema } from "@/schemas/business";
 
 const MAX_PENDING_BUSINESSES_PER_OWNER = 3;
@@ -220,6 +221,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  let referralAttributed = false;
+  if (input.referralCode) {
+    const refRes = await attributeBusinessReferral(admin, {
+      referralCode: input.referralCode,
+      referredBusinessId: business.id,
+      referredOwnerId: user.id,
+    });
+    referralAttributed = refRes.attributed;
+  }
+
   await admin.from("audit_logs").insert({
     business_id: business.id,
     actor_id: user.id,
@@ -229,6 +240,7 @@ export async function POST(request: NextRequest) {
     metadata: {
       slug: business.slug,
       initialStatus: business.status,
+      referralAttributed,
     },
   });
 

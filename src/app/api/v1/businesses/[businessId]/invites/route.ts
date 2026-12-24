@@ -10,6 +10,10 @@ import {
 import { flushPendingNotificationsSafely } from "@/lib/notifications/booking-events";
 import { enqueueNotificationEvent, getAppBaseUrl } from "@/lib/notifications/outbox";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import {
+  evaluateStaffSeatQuota,
+  loadBusinessSubscriptionOverview,
+} from "@/lib/subscriptions/entitlements";
 import { createStaffInviteSchema } from "@/schemas/team";
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -70,6 +74,25 @@ export async function POST(
       parsed.error.issues[0]?.message ?? "Invalid invitation details.",
       400,
       { issues: parsed.error.flatten().fieldErrors },
+    );
+  }
+
+  const subOverview = await loadBusinessSubscriptionOverview(
+    admin,
+    business.id,
+    business.owner_id,
+    business.timezone,
+  );
+  const seatQuota = evaluateStaffSeatQuota({
+    entitlements: subOverview.entitlements,
+    activeStaffCount: subOverview.usage.activeStaffCount,
+    enforcePlanLimits: subOverview.settings.enforce_plan_limits,
+  });
+  if (!seatQuota.allowed) {
+    return apiError(
+      "POLICY_VIOLATION",
+      `Your ${subOverview.effectivePlan.name} plan allows up to ${seatQuota.limit} team member(s). Upgrade your plan to invite more staff.`,
+      403,
     );
   }
 

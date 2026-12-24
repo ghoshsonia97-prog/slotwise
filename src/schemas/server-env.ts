@@ -14,6 +14,7 @@ const serverEnvSchema = z.object({
   RAZORPAY_WEBHOOK_SECRET: z.string().min(1).optional(),
   RAZORPAY_TOKEN_ENCRYPTION_KEY: z.string().min(32).optional(),
   RAZORPAY_HOLD_MINUTES: z.coerce.number().int().min(5).max(30).optional(),
+  SUBSCRIPTION_BILLING_ENABLED: z.string().optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -58,7 +59,17 @@ export function getServerEnv(): ServerEnv {
     RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET,
     RAZORPAY_TOKEN_ENCRYPTION_KEY: process.env.RAZORPAY_TOKEN_ENCRYPTION_KEY,
     RAZORPAY_HOLD_MINUTES: process.env.RAZORPAY_HOLD_MINUTES,
+    SUBSCRIPTION_BILLING_ENABLED: process.env.SUBSCRIPTION_BILLING_ENABLED,
   });
+}
+
+export function isSubscriptionBillingEnabled(): boolean {
+  if (typeof window !== "undefined") {
+    return false;
+  }
+  return (
+    process.env.SUBSCRIPTION_BILLING_ENABLED?.trim().toLowerCase() === "true"
+  );
 }
 
 export function isRazorpayPaymentsEnabled(): boolean {

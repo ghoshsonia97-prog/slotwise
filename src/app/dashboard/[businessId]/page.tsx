@@ -16,6 +16,9 @@ import {
   getLocalDayUtcBounds,
   getLocalIsoDate,
 } from "@/lib/domain/availability";
+import { loadBusinessEnhancedAnalytics } from "@/lib/subscriptions/analytics";
+import { loadBusinessSubscriptionOverview } from "@/lib/subscriptions/entitlements";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const metadata: Metadata = {
   title: "Business Overview",
@@ -59,6 +62,8 @@ async function BusinessOverviewContent({
     upcomingListRes,
     servicesRes,
     hoursRes,
+    subscriptionOverview,
+    enhancedAnalytics,
   ] = await Promise.all([
     business.category_id
       ? supabase
@@ -160,6 +165,13 @@ async function BusinessOverviewContent({
       .select("day_of_week, is_closed, open_time, close_time")
       .eq("business_id", business.id)
       .order("day_of_week", { ascending: true }),
+    loadBusinessSubscriptionOverview(
+      createSupabaseAdminClient(),
+      business.id,
+      business.owner_id,
+      business.timezone,
+    ),
+    loadBusinessEnhancedAnalytics(supabase, business.id),
   ]);
 
   // Aggregate real 14-day appointment rows in business timezone
@@ -220,6 +232,8 @@ async function BusinessOverviewContent({
         activityChart={activityChart}
         upcomingAppointments={upcomingListRes.data ?? []}
         hours={hoursRes.data ?? []}
+        subscriptionOverview={subscriptionOverview}
+        enhancedAnalytics={enhancedAnalytics}
       />
     </DashboardShell>
   );

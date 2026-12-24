@@ -6,6 +6,10 @@ import {
   enforceRateLimits,
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
+import {
+  evaluateStaffSeatQuota,
+  loadBusinessSubscriptionOverview,
+} from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { acceptStaffInviteSchema } from "@/schemas/team";
 
@@ -73,6 +77,81 @@ export async function POST(request: NextRequest) {
     .update(parsed.data.token.trim(), "utf8")
     .digest("hex");
 
+  const { data: rpcData, error: rpcErr } = await admin.rpc(
+    "accept_staff_invite_with_quota",
+    {
+      p_token_hash: tokenHash,
+      p_user_id: user.id,
+      p_user_email: user.email,
+      p_display_name: parsed.data.displayName?.trim() ?? null,
+    },
+  );
+
+  if (!rpcErr) {
+    const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    if (!row) {
+      return apiError("INTERNAL_ERROR", "Unable to process invitation.", 500);
+    }
+
+    if (row.outcome !== "ACCEPTED") {
+      return apiError(
+        (row.outcome as
+          | "NOT_FOUND"
+          | "FORBIDDEN"
+          | "POLICY_VIOLATION"
+          | "SLOT_CONFLICT") ?? "POLICY_VIOLATION",
+        row.message,
+        row.status_code || 409,
+      );
+    }
+
+    if (
+      !row.business_id ||
+      !row.business_name ||
+      !row.business_owner_id ||
+      !row.member_id ||
+      !row.invite_id ||
+      !row.role
+    ) {
+      return apiError("INTERNAL_ERROR", "Incomplete invitation acceptance result.", 500);
+    }
+
+    const resolvedDisplayName = row.resolved_display_name || "Team Member";
+    await Promise.all([
+      admin.from("audit_logs").insert({
+        business_id: row.business_id,
+        actor_id: user.id,
+        action: "staff.invite_accepted",
+        target_type: "business_member",
+        target_id: row.member_id,
+        metadata: {
+          inviteId: row.invite_id,
+          role: row.role,
+        },
+      }),
+      admin.from("notifications").insert({
+        user_id: row.business_owner_id,
+        business_id: row.business_id,
+        type: "staff_invite_accepted",
+        title: "Team invitation accepted",
+        body: `${resolvedDisplayName} accepted your ${row.role} invitation for ${row.business_name}.`,
+        action_url: `/dashboard/${row.business_id}/team`,
+      }),
+    ]);
+
+    return apiSuccess({
+      businessId: row.business_id,
+      businessName: row.business_name,
+      memberId: row.member_id,
+      role: row.role,
+    });
+  }
+
+  if (rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
+    console.error("[invites/accept] RPC failed:", rpcErr.message);
+    return apiError("INTERNAL_ERROR", "Unable to accept invitation.", 500);
+  }
+
   const { data: invite, error: inviteErr } = await admin
     .from("staff_invites")
     .select("id, business_id, email, role, status, expires_at")
@@ -114,7 +193,7 @@ export async function POST(request: NextRequest) {
 
   const { data: business } = await admin
     .from("businesses")
-    .select("id, name, status, owner_id")
+    .select("id, name, status, owner_id, timezone")
     .eq("id", invite.business_id)
     .maybeSingle();
 
@@ -141,6 +220,25 @@ export async function POST(request: NextRequest) {
       "SLOT_CONFLICT",
       "You are already an active member of this business workspace.",
       409,
+    );
+  }
+
+  const subOverview = await loadBusinessSubscriptionOverview(
+    admin,
+    business.id,
+    business.owner_id,
+    business.timezone,
+  );
+  const seatQuota = evaluateStaffSeatQuota({
+    entitlements: subOverview.entitlements,
+    activeStaffCount: subOverview.usage.activeStaffCount,
+    enforcePlanLimits: subOverview.settings.enforce_plan_limits,
+  });
+  if (!seatQuota.allowed) {
+    return apiError(
+      "POLICY_VIOLATION",
+      `This business has reached the ${subOverview.effectivePlan.name} team seat limit (${seatQuota.limit} active). Ask the business owner to upgrade their subscription plan.`,
+      403,
     );
   }
 

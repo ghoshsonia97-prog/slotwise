@@ -55,6 +55,7 @@ const ONBOARDING_FIELDS = new Set<keyof CreateBusinessFormValues>([
   "state",
   "postalCode",
   "country",
+  "referralCode",
 ]);
 
 export function OnboardingForm({
@@ -98,6 +99,7 @@ export function OnboardingForm({
       state: "",
       postalCode: "",
       country: "US",
+      referralCode: "",
     },
   });
 
@@ -453,6 +455,31 @@ export function OnboardingForm({
                   </p>
                 )}
               </div>
+            </div>
+          </div>
+
+          <div className="grid gap-4 rounded-lg border border-border bg-muted/25 p-3.5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="biz-referral">
+                Business Referral Code{" "}
+                <span className="font-normal text-muted-foreground">(Optional)</span>
+              </Label>
+              <Input
+                id="biz-referral"
+                type="text"
+                placeholder="e.g. SWAB12CD"
+                maxLength={20}
+                {...register("referralCode")}
+              />
+              {errors.referralCode && (
+                <p className="text-xs text-destructive">
+                  {errors.referralCode.message}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center text-xs text-muted-foreground">
+              Every newly approved business starts on Starter FREE and includes one
+              14-day Professional free trial per owner account.
             </div>
           </div>
         </CardContent>

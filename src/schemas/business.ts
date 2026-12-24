@@ -48,8 +48,27 @@ export const businessProfileFieldsSchema = z.object({
     .default("US"),
 });
 
+export const brandColorSchema = z.preprocess(
+  (val) => (typeof val === "string" && val.trim() === "" ? null : val),
+  z
+    .string()
+    .trim()
+    .regex(/^#[0-9A-Fa-f]{6}$/, "Use a 6-digit hex color such as #4338CA.")
+    .nullish()
+    .transform((val) => (val ? val.toUpperCase() : null)),
+);
+
+export const storefrontLayoutSchema = z.enum(["classic", "compact"]);
+
 export const createBusinessSchema = businessProfileFieldsSchema.extend({
   slug: slugSchema,
+  referralCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9]{6,20}$/, "Referral code must be 6–20 uppercase letters or numbers.")
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
 });
 
 export const SLOT_INTERVAL_VALUES = [5, 10, 15, 20, 30, 60] as const;
@@ -110,6 +129,9 @@ export const businessPoliciesSchema = z.object({
   notifyOwnerUpcomingReminder: z.boolean().optional(),
   sendCustomer24hReminder: z.boolean().optional(),
   sendCustomer1hReminder: z.boolean().optional(),
+  brandColor: brandColorSchema.optional(),
+  storefrontTagline: optionalTrimmed(120),
+  storefrontLayout: storefrontLayoutSchema.optional(),
 });
 
 export const updateBusinessSettingsSchema = businessProfileFieldsSchema.merge(

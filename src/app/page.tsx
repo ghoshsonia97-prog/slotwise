@@ -365,6 +365,9 @@ export default function HomePage({
                 <Button variant="outline" size="lg" asChild>
                   <Link href="/onboarding">Register Your Business</Link>
                 </Button>
+                <Button variant="ghost" size="lg" asChild>
+                  <Link href="/pricing">View Pricing</Link>
+                </Button>
               </div>
             </div>
           </div>

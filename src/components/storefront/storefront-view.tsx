@@ -45,6 +45,9 @@ interface StorefrontViewProps {
     timezone: string;
     logo_url: string | null;
     cover_image_url: string | null;
+    brand_color?: string | null;
+    storefront_tagline?: string | null;
+    storefront_layout?: "classic" | "compact";
     max_booking_advance_days: number;
     require_account_for_booking: boolean;
     auto_confirm_bookings: boolean;
@@ -124,8 +127,26 @@ export function StorefrontView({
     }
   }
 
+  const safeBrandColor =
+    business.brand_color && /^#[0-9A-Fa-f]{6}$/.test(business.brand_color)
+      ? business.brand_color
+      : null;
+
+  const isCompactLayout = business.storefront_layout === "compact";
+
   return (
-    <div className="space-y-8">
+    <div
+      className="space-y-8"
+      style={
+        safeBrandColor
+          ? ({
+              "--brand-accent": safeBrandColor,
+              "--primary": safeBrandColor,
+              "--ring": safeBrandColor,
+            } as React.CSSProperties)
+          : undefined
+      }
+    >
       <div>
         <Link
           href="/#directory"
@@ -148,9 +169,20 @@ export function StorefrontView({
             />
           </div>
         ) : (
-          <div className="flex h-28 w-full items-end justify-between border-b border-border bg-accent/60 px-6 pb-3">
+          <div
+            className={`flex w-full items-end justify-between border-b border-border bg-accent/60 px-6 pb-3 ${
+              isCompactLayout ? "h-20" : "h-28"
+            }`}
+            style={
+              safeBrandColor
+                ? { backgroundColor: `${safeBrandColor}14` }
+                : undefined
+            }
+          >
             <span className="text-xs font-medium uppercase tracking-wider text-accent-foreground/75">
-              {category?.name ?? "Slotwise Storefront"}
+              {business.storefront_tagline ||
+                category?.name ||
+                "Slotwise Storefront"}
             </span>
           </div>
         )}
@@ -195,6 +227,11 @@ export function StorefrontView({
                     </Badge>
                   )}
                 </div>
+                {business.storefront_tagline && (
+                  <p className="text-sm font-medium text-primary">
+                    {business.storefront_tagline}
+                  </p>
+                )}
                 {business.description && (
                   <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">
                     {business.description}

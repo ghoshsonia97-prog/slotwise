@@ -52,6 +52,11 @@ export function SiteFooter() {
             </p>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
               <li>
+                <Link href="/pricing" className="hover:text-foreground">
+                  Pricing &amp; Plans
+                </Link>
+              </li>
+              <li>
                 <Link href="/onboarding" className="hover:text-foreground">
                   Register Your Business
                 </Link>

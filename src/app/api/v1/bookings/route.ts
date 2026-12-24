@@ -16,6 +16,10 @@ import {
 } from "@/lib/notifications/booking-events";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  evaluateMonthlyAppointmentQuota,
+  loadBusinessSubscriptionOverview,
+} from "@/lib/subscriptions/entitlements";
 import { createBookingSchema } from "@/schemas/booking";
 
 const BOOKING_FIELD_LABELS: Record<string, string> = {
@@ -145,6 +149,33 @@ export async function POST(request: NextRequest) {
   });
   if (!targetLimit.allowed && targetLimit.response) {
     return targetLimit.response;
+  }
+
+  const { data: fullBiz } = await admin
+    .from("businesses")
+    .select("owner_id, timezone")
+    .eq("id", input.businessId)
+    .maybeSingle();
+
+  if (fullBiz) {
+    const subOverview = await loadBusinessSubscriptionOverview(
+      admin,
+      input.businessId,
+      fullBiz.owner_id,
+      fullBiz.timezone,
+    );
+    const apptQuota = evaluateMonthlyAppointmentQuota({
+      entitlements: subOverview.entitlements,
+      monthlyAppointments: subOverview.usage.monthlyAppointments,
+      enforcePlanLimits: subOverview.settings.enforce_plan_limits,
+    });
+    if (!apptQuota.allowed) {
+      return apiError(
+        "POLICY_VIOLATION",
+        "This business has reached its monthly booking allowance on its current plan.",
+        409,
+      );
+    }
   }
 
   const { data: appointment, error: rpcError } = await admin.rpc(

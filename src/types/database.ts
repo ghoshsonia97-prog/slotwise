@@ -48,6 +48,30 @@ export type NotificationChannel = "in_app" | "email";
 
 export type OutboxStatus = "pending" | "processing" | "sent" | "failed";
 
+export type SubscriptionBillingInterval = "monthly" | "annual";
+
+export type SubscriptionStatus =
+  | "trialing"
+  | "active"
+  | "past_due"
+  | "cancelled"
+  | "expired"
+  | "incomplete";
+
+export type SubscriptionInvoiceStatus =
+  | "draft"
+  | "open"
+  | "paid"
+  | "void"
+  | "uncollectible";
+
+export type ReferralConversionStatus =
+  | "registered"
+  | "activated"
+  | "converted_paid";
+
+export type StorefrontLayoutMode = "classic" | "compact";
+
 export type Database = {
   public: {
     Tables: {
@@ -245,6 +269,9 @@ export type Database = {
           require_account_for_booking: boolean;
           cover_image_url: string | null;
           auto_confirm_bookings: boolean;
+          brand_color: string | null;
+          storefront_tagline: string | null;
+          storefront_layout: StorefrontLayoutMode;
         };
         Insert: {
           id: string;
@@ -272,6 +299,9 @@ export type Database = {
           require_account_for_booking: boolean;
           cover_image_url?: string | null;
           auto_confirm_bookings: boolean;
+          brand_color?: string | null;
+          storefront_tagline?: string | null;
+          storefront_layout?: StorefrontLayoutMode;
         };
         Update: {
           id?: string;
@@ -299,6 +329,9 @@ export type Database = {
           require_account_for_booking?: boolean;
           cover_image_url?: string | null;
           auto_confirm_bookings?: boolean;
+          brand_color?: string | null;
+          storefront_tagline?: string | null;
+          storefront_layout?: StorefrontLayoutMode;
         };
         Relationships: [
           {
@@ -478,6 +511,9 @@ export type Database = {
           timezone: string;
           logo_url: string | null;
           cover_image_url: string | null;
+          brand_color: string | null;
+          storefront_tagline: string | null;
+          storefront_layout: StorefrontLayoutMode;
           status: BusinessStatus;
           is_published: boolean;
           slot_interval_minutes: number;
@@ -519,6 +555,9 @@ export type Database = {
           timezone?: string;
           logo_url?: string | null;
           cover_image_url?: string | null;
+          brand_color?: string | null;
+          storefront_tagline?: string | null;
+          storefront_layout?: StorefrontLayoutMode;
           status?: BusinessStatus;
           is_published?: boolean;
           slot_interval_minutes?: number;
@@ -560,6 +599,9 @@ export type Database = {
           timezone?: string;
           logo_url?: string | null;
           cover_image_url?: string | null;
+          brand_color?: string | null;
+          storefront_tagline?: string | null;
+          storefront_layout?: StorefrontLayoutMode;
           status?: BusinessStatus;
           is_published?: boolean;
           slot_interval_minutes?: number;
@@ -1191,6 +1233,408 @@ export type Database = {
           },
         ];
       };
+      platform_billing_settings: {
+        Row: {
+          id: boolean;
+          default_trial_days: number;
+          grace_period_days: number;
+          enforce_plan_limits: boolean;
+          updated_by: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          id?: boolean;
+          default_trial_days?: number;
+          grace_period_days?: number;
+          enforce_plan_limits?: boolean;
+          updated_by?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          id?: boolean;
+          default_trial_days?: number;
+          grace_period_days?: number;
+          enforce_plan_limits?: boolean;
+          updated_by?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      subscription_plans: {
+        Row: {
+          id: string;
+          slug: string;
+          name: string;
+          description: string;
+          monthly_price_subunits: number;
+          annual_price_subunits: number;
+          currency: string;
+          is_public: boolean;
+          is_active: boolean;
+          is_custom_starting_at: boolean;
+          sort_order: number;
+          features: Json;
+          entitlements: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          slug: string;
+          name: string;
+          description: string;
+          monthly_price_subunits: number;
+          annual_price_subunits: number;
+          currency?: string;
+          is_public?: boolean;
+          is_active?: boolean;
+          is_custom_starting_at?: boolean;
+          sort_order?: number;
+          features?: Json;
+          entitlements?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          slug?: string;
+          name?: string;
+          description?: string;
+          monthly_price_subunits?: number;
+          annual_price_subunits?: number;
+          currency?: string;
+          is_public?: boolean;
+          is_active?: boolean;
+          is_custom_starting_at?: boolean;
+          sort_order?: number;
+          features?: Json;
+          entitlements?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      business_subscriptions: {
+        Row: {
+          id: string;
+          business_id: string;
+          owner_id: string;
+          plan_id: string;
+          pending_plan_id: string | null;
+          billing_interval: SubscriptionBillingInterval;
+          status: SubscriptionStatus;
+          trial_starts_at: string | null;
+          trial_ends_at: string | null;
+          current_period_start: string | null;
+          current_period_end: string | null;
+          grace_ends_at: string | null;
+          cancel_at_period_end: boolean;
+          cancelled_at: string | null;
+          expired_at: string | null;
+          provider: string | null;
+          provider_subscription_id: string | null;
+          admin_notes: string | null;
+          last_override_by: string | null;
+          last_override_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          owner_id: string;
+          plan_id: string;
+          pending_plan_id?: string | null;
+          billing_interval?: SubscriptionBillingInterval;
+          status?: SubscriptionStatus;
+          trial_starts_at?: string | null;
+          trial_ends_at?: string | null;
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          grace_ends_at?: string | null;
+          cancel_at_period_end?: boolean;
+          cancelled_at?: string | null;
+          expired_at?: string | null;
+          provider?: string | null;
+          provider_subscription_id?: string | null;
+          admin_notes?: string | null;
+          last_override_by?: string | null;
+          last_override_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          owner_id?: string;
+          plan_id?: string;
+          pending_plan_id?: string | null;
+          billing_interval?: SubscriptionBillingInterval;
+          status?: SubscriptionStatus;
+          trial_starts_at?: string | null;
+          trial_ends_at?: string | null;
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          grace_ends_at?: string | null;
+          cancel_at_period_end?: boolean;
+          cancelled_at?: string | null;
+          expired_at?: string | null;
+          provider?: string | null;
+          provider_subscription_id?: string | null;
+          admin_notes?: string | null;
+          last_override_by?: string | null;
+          last_override_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      owner_trial_history: {
+        Row: {
+          owner_id: string;
+          first_trial_business_id: string | null;
+          trial_plan_slug: string;
+          trial_started_at: string;
+          trial_ends_at: string;
+          created_at: string;
+        };
+        Insert: {
+          owner_id: string;
+          first_trial_business_id?: string | null;
+          trial_plan_slug: string;
+          trial_started_at?: string;
+          trial_ends_at: string;
+          created_at?: string;
+        };
+        Update: {
+          owner_id?: string;
+          first_trial_business_id?: string | null;
+          trial_plan_slug?: string;
+          trial_started_at?: string;
+          trial_ends_at?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      subscription_invoices: {
+        Row: {
+          id: string;
+          invoice_number: string;
+          business_id: string;
+          subscription_id: string;
+          plan_id: string;
+          billing_interval: SubscriptionBillingInterval;
+          amount_subunits: number;
+          currency: string;
+          status: SubscriptionInvoiceStatus;
+          issued_at: string;
+          paid_at: string | null;
+          period_start: string | null;
+          period_end: string | null;
+          provider_invoice_id: string | null;
+          metadata: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          invoice_number: string;
+          business_id: string;
+          subscription_id: string;
+          plan_id: string;
+          billing_interval: SubscriptionBillingInterval;
+          amount_subunits: number;
+          currency?: string;
+          status?: SubscriptionInvoiceStatus;
+          issued_at?: string;
+          paid_at?: string | null;
+          period_start?: string | null;
+          period_end?: string | null;
+          provider_invoice_id?: string | null;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          invoice_number?: string;
+          business_id?: string;
+          subscription_id?: string;
+          plan_id?: string;
+          billing_interval?: SubscriptionBillingInterval;
+          amount_subunits?: number;
+          currency?: string;
+          status?: SubscriptionInvoiceStatus;
+          issued_at?: string;
+          paid_at?: string | null;
+          period_start?: string | null;
+          period_end?: string | null;
+          provider_invoice_id?: string | null;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      subscription_payment_attempts: {
+        Row: {
+          id: string;
+          invoice_id: string;
+          business_id: string;
+          provider: string;
+          provider_order_id: string | null;
+          provider_payment_id: string | null;
+          idempotency_key: string;
+          amount_subunits: number;
+          currency: string;
+          status: string;
+          failure_reason: string | null;
+          verified_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          invoice_id: string;
+          business_id: string;
+          provider?: string;
+          provider_order_id?: string | null;
+          provider_payment_id?: string | null;
+          idempotency_key: string;
+          amount_subunits: number;
+          currency?: string;
+          status: string;
+          failure_reason?: string | null;
+          verified_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          invoice_id?: string;
+          business_id?: string;
+          provider?: string;
+          provider_order_id?: string | null;
+          provider_payment_id?: string | null;
+          idempotency_key?: string;
+          amount_subunits?: number;
+          currency?: string;
+          status?: string;
+          failure_reason?: string | null;
+          verified_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      subscription_webhook_events: {
+        Row: {
+          id: string;
+          provider: string;
+          event_id: string;
+          event_type: string;
+          payload_sha256: string;
+          processing_status: string;
+          attempt_count: number;
+          error_message: string | null;
+          received_at: string;
+          processed_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          provider?: string;
+          event_id: string;
+          event_type: string;
+          payload_sha256: string;
+          processing_status?: string;
+          attempt_count?: number;
+          error_message?: string | null;
+          received_at?: string;
+          processed_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          provider?: string;
+          event_id?: string;
+          event_type?: string;
+          payload_sha256?: string;
+          processing_status?: string;
+          attempt_count?: number;
+          error_message?: string | null;
+          received_at?: string;
+          processed_at?: string | null;
+        };
+        Relationships: [];
+      };
+      business_referrals: {
+        Row: {
+          id: string;
+          business_id: string;
+          referral_code: string;
+          created_by: string;
+          is_active: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          referral_code: string;
+          created_by: string;
+          is_active?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          referral_code?: string;
+          created_by?: string;
+          is_active?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      referral_conversions: {
+        Row: {
+          id: string;
+          referrer_business_id: string;
+          referred_business_id: string;
+          referred_owner_id: string;
+          referral_code: string;
+          status: ReferralConversionStatus;
+          activated_at: string | null;
+          converted_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          referrer_business_id: string;
+          referred_business_id: string;
+          referred_owner_id: string;
+          referral_code: string;
+          status?: ReferralConversionStatus;
+          activated_at?: string | null;
+          converted_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          referrer_business_id?: string;
+          referred_business_id?: string;
+          referred_owner_id?: string;
+          referral_code?: string;
+          status?: ReferralConversionStatus;
+          activated_at?: string | null;
+          converted_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       public_businesses: {
@@ -1220,6 +1664,9 @@ export type Database = {
           require_account_for_booking: boolean;
           cover_image_url: string | null;
           auto_confirm_bookings: boolean;
+          brand_color: string | null;
+          storefront_tagline: string | null;
+          storefront_layout: StorefrontLayoutMode;
         };
         Relationships: [];
       };
@@ -1315,6 +1762,62 @@ export type Database = {
         };
         Returns: Database["public"]["Tables"]["appointments"]["Row"];
       };
+      start_business_trial: {
+        Args: {
+          p_business_id: string;
+          p_owner_id: string;
+          p_plan_slug?: string;
+        };
+        Returns: {
+          started: boolean;
+          reason: string;
+          subscription_id: string | null;
+          trial_ends_at: string | null;
+        }[];
+      };
+      expire_business_trials_and_subscriptions: {
+        Args: {
+          p_limit?: number;
+        };
+        Returns: number;
+      };
+      request_subscription_plan_change: {
+        Args: {
+          p_business_id: string;
+          p_actor_id: string;
+          p_plan_slug: string;
+          p_billing_interval: SubscriptionBillingInterval;
+          p_invoice_number: string;
+          p_billing_enabled?: boolean;
+        };
+        Returns: {
+          outcome: string;
+          status: SubscriptionStatus;
+          invoice_id: string | null;
+          invoice_number: string | null;
+          reused_invoice: boolean;
+        }[];
+      };
+      accept_staff_invite_with_quota: {
+        Args: {
+          p_token_hash: string;
+          p_user_id: string;
+          p_user_email: string;
+          p_display_name?: string | null;
+        };
+        Returns: {
+          outcome: string;
+          status_code: number;
+          message: string;
+          business_id: string | null;
+          business_name: string | null;
+          business_owner_id: string | null;
+          member_id: string | null;
+          invite_id: string | null;
+          role: MemberRole | null;
+          resolved_display_name: string | null;
+        }[];
+      };
     };
     Enums: {
       appointment_status: AppointmentStatus;
@@ -1326,7 +1829,12 @@ export type Database = {
       queue_session_status: QueueSessionStatus;
       queue_source: QueueSource;
       queue_ticket_status: QueueTicketStatus;
+      referral_conversion_status: ReferralConversionStatus;
       service_mode: ServiceMode;
+      storefront_layout_mode: StorefrontLayoutMode;
+      subscription_billing_interval: SubscriptionBillingInterval;
+      subscription_invoice_status: SubscriptionInvoiceStatus;
+      subscription_status: SubscriptionStatus;
     };
     CompositeTypes: {
       [_ in never]: never;

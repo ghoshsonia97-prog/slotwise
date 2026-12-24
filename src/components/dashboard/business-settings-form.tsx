@@ -72,6 +72,9 @@ const PROFILE_FIELDS = new Set<keyof UpdateBusinessSettingsFormValues>([
   "notifyOwnerUpcomingReminder",
   "sendCustomer24hReminder",
   "sendCustomer1hReminder",
+  "brandColor",
+  "storefrontTagline",
+  "storefrontLayout",
 ]);
 
 export function BusinessSettingsForm({
@@ -203,6 +206,9 @@ export function BusinessSettingsForm({
       notifyOwnerUpcomingReminder: business.notify_owner_upcoming_reminder,
       sendCustomer24hReminder: business.send_customer_24h_reminder,
       sendCustomer1hReminder: business.send_customer_1h_reminder,
+      brandColor: business.brand_color ?? "#4338CA",
+      storefrontTagline: business.storefront_tagline ?? "",
+      storefrontLayout: business.storefront_layout ?? "classic",
     },
   });
 
@@ -231,6 +237,9 @@ export function BusinessSettingsForm({
           state: values.state,
           postalCode: values.postalCode,
           country: values.country,
+          brandColor: values.brandColor,
+          storefrontTagline: values.storefrontTagline,
+          storefrontLayout: values.storefrontLayout,
         };
 
     let response: Response;
@@ -478,6 +487,53 @@ export function BusinessSettingsForm({
                 {errors.description.message}
               </p>
             )}
+          </div>
+
+          <div className="grid gap-4 rounded-lg border border-border bg-muted/25 p-3.5 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-brand-color">Storefront Accent (#RRGGBB)</Label>
+              <Input
+                id="settings-brand-color"
+                type="text"
+                placeholder="#4338CA"
+                maxLength={7}
+                disabled={!canEditProfile}
+                {...register("brandColor")}
+              />
+              {errors.brandColor && (
+                <p className="text-xs text-destructive">
+                  {errors.brandColor.message}
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-tagline">Storefront Tagline</Label>
+              <Input
+                id="settings-tagline"
+                type="text"
+                placeholder="Precision studio care & appointments"
+                maxLength={120}
+                disabled={!canEditProfile}
+                {...register("storefrontTagline")}
+              />
+              {errors.storefrontTagline && (
+                <p className="text-xs text-destructive">
+                  {errors.storefrontTagline.message}
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-layout">Storefront Layout</Label>
+              <select
+                id="settings-layout"
+                disabled={!canEditProfile}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60"
+                {...register("storefrontLayout")}
+              >
+                <option value="classic">Classic Banner</option>
+                <option value="compact">Compact Header</option>
+              </select>
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">

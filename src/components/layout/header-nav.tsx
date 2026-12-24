@@ -78,6 +78,9 @@ export function HeaderNav() {
         <Link href="/#directory" className={navLinkClass(pathname === "/")}>
           Directory
         </Link>
+        <Link href="/pricing" className={navLinkClass(pathname === "/pricing")}>
+          Pricing
+        </Link>
 
         {isLoading ? (
           <div className="ml-2 h-8 w-32 animate-pulse rounded-md bg-muted" />
@@ -162,6 +165,13 @@ export function HeaderNav() {
               className="rounded-md px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
             >
               Directory
+            </Link>
+            <Link
+              href="/pricing"
+              onClick={() => setMobileOpen(false)}
+              className="rounded-md px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
+            >
+              Pricing
             </Link>
             {user ? (
               <>

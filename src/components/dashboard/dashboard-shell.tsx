@@ -9,6 +9,7 @@ import {
   CalendarClock,
   CalendarDays,
   Clock,
+  CreditCard,
   ExternalLink,
   EyeOff,
   LayoutDashboard,
@@ -87,6 +88,12 @@ export function DashboardShell({
       label: "Team",
       href: `/dashboard/${business.id}/team`,
       icon: Users,
+      exact: false,
+    },
+    {
+      label: "Billing & Plan",
+      href: `/dashboard/${business.id}/billing`,
+      icon: CreditCard,
       exact: false,
     },
     {

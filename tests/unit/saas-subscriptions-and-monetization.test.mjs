@@ -58,7 +58,7 @@ test("SaaS subscription migration sorts after 12B, has zero destructive SQL, and
     .readdirSync(path.join(ROOT, "supabase/migrations"))
     .filter((f) => f.endsWith(".sql"))
     .sort();
-  const migrationName = "20261224110000_saas_subscriptions_and_referrals.sql";
+  const migrationName = "20261224190646_saas_subscriptions_and_referrals.sql";
   assert.ok(migrations.includes(migrationName), `Missing ${migrationName}`);
   assert.ok(
     migrations.indexOf("20261223213215_razorpay_payments.sql") <
@@ -130,17 +130,17 @@ test("SaaS subscription migration sorts after 12B, has zero destructive SQL, and
   }
 });
 
-test("Hardening migration 20261224120000 splits subscription_plans anon policy, restricts internal columns, and adds atomic RPCs", () => {
+test("Hardening migration 20261224190752 splits subscription_plans anon policy, restricts internal columns, and adds atomic RPCs", () => {
   const migrations = fs
     .readdirSync(path.join(ROOT, "supabase/migrations"))
     .filter((f) => f.endsWith(".sql"))
     .sort();
-  const baseName = "20261224110000_saas_subscriptions_and_referrals.sql";
-  const hardenName = "20261224120000_saas_security_and_lifecycle_hardening.sql";
+  const baseName = "20261224190646_saas_subscriptions_and_referrals.sql";
+  const hardenName = "20261224190752_saas_security_and_lifecycle_hardening.sql";
   assert.ok(migrations.includes(hardenName), `Missing ${hardenName}`);
   assert.ok(
     migrations.indexOf(baseName) < migrations.indexOf(hardenName),
-    "Hardening migration must sort strictly after 20261224110000",
+    "Hardening migration must sort strictly after 20261224190646",
   );
 
   const sql = fs.readFileSync(
@@ -691,6 +691,7 @@ test("Subscription billing stays strictly separated from merchant payment routes
     "src/app/api/v1/businesses/[businessId]/subscription/change-plan/route.ts",
     "src/app/api/v1/businesses/[businessId]/subscription/cancel/route.ts",
     "src/app/api/v1/businesses/[businessId]/subscription/reactivate/route.ts",
+    "src/app/api/v1/businesses/[businessId]/subscription/invoices/[invoiceId]/cancel/route.ts",
     "src/app/api/v1/businesses/[businessId]/referrals/route.ts",
   ];
   for (const rel of subRoutes) {
@@ -744,4 +745,507 @@ test("Invite acceptance enforces staff seat limits atomically and tenant referra
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     assert.doesNotMatch(src, /referred_business_id|referred_owner_id/);
   }
+});
+
+test("Pending invoice cancellation enforces eligibility, active payment guard, atomic CAS, and resets incomplete Starter sub", async () => {
+  const lifecycle = loadTsModule("src/lib/subscriptions/lifecycle.ts");
+  const uiHelpers = loadTsModule("src/lib/subscriptions/ui-helpers.ts");
+  const publicEnv = loadTsModule("src/schemas/env.ts");
+
+  assert.equal(uiHelpers.isInvoiceCancellable({ status: "open", paid_at: null }), true);
+  assert.equal(uiHelpers.isInvoiceCancellable({ status: "open", paid_at: "2026-12-20T00:00:00Z" }), false);
+  assert.equal(uiHelpers.isInvoiceCancellable({ status: "paid", paid_at: "2026-12-20T00:00:00Z" }), false);
+  assert.equal(uiHelpers.isInvoiceCancellable({ status: "void", paid_at: null }), false);
+  assert.equal(uiHelpers.isInvoiceCancellable({ status: "uncollectible", paid_at: null }), false);
+
+  // Support destination never fabricates an email when unconfigured
+  assert.equal(uiHelpers.resolveSupportDestination({ supportEmail: "", supportUrl: "" }), null);
+  assert.deepEqual(
+    uiHelpers.resolveSupportDestination({ supportEmail: "billing@slotwise.test", supportUrl: null }),
+    { href: "mailto:billing@slotwise.test", label: "Email billing@slotwise.test", kind: "email" },
+  );
+  const envSupport = publicEnv.getPublicSupportConfig();
+  assert.equal(typeof envSupport, "object");
+
+  const auditLogs = [];
+  const state = {
+    invoice: {
+      id: "inv-open-1",
+      invoice_number: "SW-20261225-ABC123",
+      business_id: "biz-1",
+      subscription_id: "sub-1",
+      plan_id: "plan-pro",
+      status: "open",
+      paid_at: null,
+      provider_invoice_id: null,
+      metadata: { requestedBy: "own-1" },
+    },
+    attempts: [],
+    subscription: {
+      id: "sub-1",
+      business_id: "biz-1",
+      plan_id: "plan-starter",
+      pending_plan_id: "plan-pro",
+      status: "incomplete",
+    },
+    remainingOpenAfterVoid: [],
+    simulateCasRace: false,
+    simulateAttemptsQueryError: false,
+  };
+
+  function createMockAdmin() {
+    return {
+      from(table) {
+        const filters = {};
+        return {
+          select() { return this; },
+          eq(k, v) { filters[k] = v; return this; },
+          in() { return this; },
+          limit() { return this; },
+          is() { return this; },
+          then(resolve) {
+            if (table === "subscription_payment_attempts") {
+              if (state.simulateAttemptsQueryError) {
+                return resolve({ data: null, error: { message: "db timeout" } });
+              }
+              return resolve({ data: state.attempts, error: null });
+            }
+            return resolve({ data: null, error: null });
+          },
+          async maybeSingle() {
+            if (table === "subscription_invoices") {
+              if (filters.status === "open" && filters.subscription_id) {
+                return { data: state.remainingOpenAfterVoid[0] ?? null, error: null };
+              }
+              const match =
+                state.invoice &&
+                state.invoice.id === filters.id &&
+                state.invoice.business_id === filters.business_id;
+              return { data: match ? { ...state.invoice } : null, error: null };
+            }
+            if (table === "business_subscriptions") {
+              return { data: { ...state.subscription }, error: null };
+            }
+            if (table === "subscription_plans") {
+              return { data: { monthly_price_subunits: 0 }, error: null };
+            }
+            return { data: null, error: null };
+          },
+          update(vals) {
+            if (table === "subscription_invoices") {
+              let updateIsNullPaidAt = false;
+              return {
+                eq() { return this; },
+                is(k, v) {
+                  if (k === "paid_at" && v === null) updateIsNullPaidAt = true;
+                  return this;
+                },
+                select() {
+                  return {
+                    async maybeSingle() {
+                      if (
+                        state.simulateCasRace ||
+                        state.invoice.status !== "open" ||
+                        state.invoice.paid_at !== null ||
+                        !updateIsNullPaidAt
+                      ) {
+                        return { data: null, error: null };
+                      }
+                      state.invoice.status = vals.status;
+                      state.invoice.metadata = vals.metadata;
+                      return {
+                        data: {
+                          id: state.invoice.id,
+                          invoice_number: state.invoice.invoice_number,
+                          status: "void",
+                        },
+                        error: null,
+                      };
+                    },
+                  };
+                },
+              };
+            }
+            if (table === "business_subscriptions") {
+              Object.assign(state.subscription, vals);
+              const chain = {
+                eq: () => chain,
+                then: (resolve) => resolve({ data: null, error: null }),
+              };
+              return chain;
+            }
+            return { eq: async () => ({ data: null, error: null }) };
+          },
+          async insert(vals) {
+            if (table === "audit_logs") auditLogs.push(vals);
+            return { data: null, error: null };
+          },
+        };
+      },
+    };
+  }
+
+  // Eligible open invoice succeeds, clears pending_plan_id, restores Starter active status, logs audit
+  const cancelRes = await lifecycle.cancelPendingSubscriptionInvoice(createMockAdmin(), {
+    businessId: "biz-1",
+    invoiceId: "inv-open-1",
+    actorId: "own-1",
+    reason: "Selected wrong interval",
+  });
+  assert.equal(cancelRes.status, "void");
+  assert.equal(state.invoice.status, "void");
+  assert.equal(state.subscription.pending_plan_id, null);
+  assert.equal(state.subscription.status, "active");
+  assert.equal(auditLogs.at(-1)?.action, "subscription.invoice_cancelled");
+
+  // Duplicate / already-cancelled invoice fails closed cleanly
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(createMockAdmin(), {
+        businessId: "biz-1",
+        invoiceId: "inv-open-1",
+        actorId: "own-1",
+      }),
+    /INVOICE_INELIGIBLE/,
+  );
+
+  // Paid invoice cannot be cancelled
+  state.invoice.status = "paid";
+  state.invoice.paid_at = "2026-12-24T00:00:00Z";
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(createMockAdmin(), {
+        businessId: "biz-1",
+        invoiceId: "inv-open-1",
+        actorId: "own-1",
+      }),
+    /INVOICE_INELIGIBLE/,
+  );
+
+  // Open invoice with active payment attempt is blocked with support handoff error
+  state.invoice.status = "open";
+  state.invoice.paid_at = null;
+  state.attempts = [{ id: "att-1", status: "pending" }];
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(createMockAdmin(), {
+        businessId: "biz-1",
+        invoiceId: "inv-open-1",
+        actorId: "own-1",
+      }),
+    /INVOICE_HAS_ACTIVE_PAYMENT/,
+  );
+
+  // Backend query failure fails closed before mutating
+  state.attempts = [];
+  state.simulateAttemptsQueryError = true;
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(createMockAdmin(), {
+        businessId: "biz-1",
+        invoiceId: "inv-open-1",
+        actorId: "own-1",
+      }),
+    /INVOICE_CHECK_FAILED/,
+  );
+  state.simulateAttemptsQueryError = false;
+
+  // Concurrent CAS race fails closed with INVOICE_STATE_CHANGED
+  state.simulateCasRace = true;
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(createMockAdmin(), {
+        businessId: "biz-1",
+        invoiceId: "inv-open-1",
+        actorId: "own-1",
+      }),
+    /INVOICE_STATE_CHANGED/,
+  );
+
+  const billingSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/dashboard/billing-manager.tsx"),
+    "utf8",
+  );
+  assert.match(billingSrc, /Pending Upgrade Requests/);
+  assert.match(billingSrc, /subscription\/invoices\/\$\{inv\.id\}\/cancel/);
+  assert.match(billingSrc, /Pending Activation \(Not Paid\)/);
+});
+
+test("Cancellation confirmation, scheduled downgrade notice, and authoritative trial CTA guard", () => {
+  const uiHelpers = loadTsModule("src/lib/subscriptions/ui-helpers.ts");
+  const billingSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/dashboard/billing-manager.tsx"),
+    "utf8",
+  );
+  const trialRouteSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/api/v1/businesses/[businessId]/subscription/trial/route.ts"),
+    "utf8",
+  );
+
+  // Cancellation requires Dialog confirmation instead of immediate fire-on-click
+  assert.match(billingSrc, /Confirm subscription cancellation/);
+  assert.match(billingSrc, /setCancelDialogOpen\(true\)/);
+  assert.match(billingSrc, /Confirm Cancellation/);
+
+  // Scheduled downgrade notice formats server-provided target plan and period end date
+  const notice = uiHelpers.getScheduledPlanChangeNotice({
+    subscription: {
+      cancel_at_period_end: true,
+      current_period_end: "2027-01-15T00:00:00Z",
+      status: "active",
+    },
+    pendingPlanName: "Starter",
+    effectivePlanName: "Professional",
+  });
+  assert.ok(notice);
+  assert.match(notice, /^Your plan is scheduled to change to Starter on /);
+
+  // Null when cancel_at_period_end is false
+  assert.equal(
+    uiHelpers.getScheduledPlanChangeNotice({
+      subscription: {
+        cancel_at_period_end: false,
+        current_period_end: "2027-01-15T00:00:00Z",
+        status: "active",
+      },
+      pendingPlanName: "Starter",
+      effectivePlanName: "Professional",
+    }),
+    null,
+  );
+
+  // Trial CTA hidden when already active on paid plan, trialing, exhausted history, or blocked
+  const nowMs = Date.UTC(2026, 11, 25, 0, 0, 0);
+  const baseSub = {
+    status: "active",
+    cancel_at_period_end: false,
+    current_period_end: "2027-01-25T00:00:00Z",
+  };
+  assert.equal(
+    uiHelpers.canShowTrialCta({
+      isOwner: true,
+      schemaReady: true,
+      trialEligibleForOwner: true,
+      businessStatus: "active",
+      subscription: baseSub,
+      effectivePlanMonthlySubunits: 49900,
+      nowMs,
+    }),
+    false,
+  );
+  assert.equal(
+    uiHelpers.canShowTrialCta({
+      isOwner: true,
+      schemaReady: true,
+      trialEligibleForOwner: false,
+      businessStatus: "active",
+      subscription: baseSub,
+      effectivePlanMonthlySubunits: 0,
+      nowMs,
+    }),
+    false,
+  );
+  assert.equal(
+    uiHelpers.canShowTrialCta({
+      isOwner: true,
+      schemaReady: true,
+      trialEligibleForOwner: true,
+      businessStatus: "active",
+      subscription: { ...baseSub, status: "trialing" },
+      effectivePlanMonthlySubunits: 49900,
+      nowMs,
+    }),
+    false,
+  );
+  assert.equal(
+    uiHelpers.canShowTrialCta({
+      isOwner: true,
+      schemaReady: true,
+      trialEligibleForOwner: true,
+      businessStatus: "active",
+      subscription: baseSub,
+      effectivePlanMonthlySubunits: 0,
+      nowMs,
+    }),
+    true,
+  );
+
+  // Backend trial endpoint enforces owner_trial_history server-side
+  assert.match(trialRouteSrc, /owner_trial_already_used/);
+  assert.match(trialRouteSrc, /active_paid_subscription/);
+});
+
+test("Pricing deep-linking resolves validated owner billing paths, preserves signup intent, and blocks open redirects", () => {
+  const uiHelpers = loadTsModule("src/lib/subscriptions/ui-helpers.ts");
+  const { sanitizeNextPath } = loadTsModule("src/lib/auth/redirect.ts");
+
+  // Existing business owner links directly to business billing with validated plan
+  assert.equal(
+    uiHelpers.buildPricingPlanHref({
+      planSlug: "professional",
+      interval: "annual",
+      isSignedIn: true,
+      hasBusiness: true,
+      primaryBusinessId: "biz-123",
+    }),
+    "/dashboard/biz-123/billing?plan=professional&interval=annual",
+  );
+
+  // Signed-out user preserves selected plan & trial intent for professional only
+  assert.equal(
+    uiHelpers.buildPricingPlanHref({
+      planSlug: "professional",
+      interval: "monthly",
+      isSignedIn: false,
+      hasBusiness: false,
+    }),
+    "/auth/signup?plan=professional&interval=monthly&trial=1",
+  );
+  assert.equal(
+    uiHelpers.buildPricingPlanHref({
+      planSlug: "business_plus",
+      interval: "annual",
+      isSignedIn: false,
+      hasBusiness: false,
+    }),
+    "/auth/signup?plan=business_plus&interval=annual",
+  );
+
+  // Invalid plan identifiers are rejected cleanly
+  assert.equal(uiHelpers.normalizePublicPlanSlug("enterprise_hack<script>"), null);
+  assert.equal(
+    uiHelpers.buildPricingPlanHref({
+      planSlug: "fake_plan",
+      interval: "monthly",
+      isSignedIn: false,
+      hasBusiness: false,
+    }),
+    "/auth/signup",
+  );
+
+  // Open redirects are rejected across auth redirects & onboarding paths
+  assert.equal(sanitizeNextPath("//evil.example.com", "/account"), "/account");
+  assert.equal(sanitizeNextPath("https://evil.example.com", "/account"), "/account");
+  assert.equal(sanitizeNextPath("/\\evil.example.com", "/account"), "/account");
+  assert.equal(
+    uiHelpers.buildOnboardingNextPath({
+      plan: "invalid_tier",
+      trial: "1",
+      ref: "bad!ref",
+    }),
+    "/onboarding",
+  );
+  assert.equal(
+    uiHelpers.buildOnboardingNextPath({
+      plan: "business_plus",
+      interval: "annual",
+      trial: "1",
+      ref: "swab12cd",
+    }),
+    "/onboarding?plan=business_plus&interval=annual&ref=SWAB12CD",
+  );
+});
+
+test("Referral sharing builds canonical URLs, validates/prefills codes safely, and prevents self/duplicate attribution", async () => {
+  const uiHelpers = loadTsModule("src/lib/subscriptions/ui-helpers.ts");
+  const referrals = loadTsModule("src/lib/subscriptions/referrals.ts");
+
+  assert.equal(
+    uiHelpers.buildReferralShareUrl(" swab12cd ", "https://slotwise.example.com/dashboard"),
+    "https://slotwise.example.com/auth/signup?ref=SWAB12CD",
+  );
+  assert.equal(uiHelpers.buildReferralShareUrl("bad!", "https://slotwise.example.com"), null);
+  assert.equal(uiHelpers.buildReferralShareUrl("SWAB12CD", "javascript:alert(1)"), null);
+  assert.equal(uiHelpers.normalizeReferralCodeParam("swab12cd"), "SWAB12CD");
+  assert.equal(uiHelpers.normalizeReferralCodeParam("<script>"), null);
+
+  // Invalid / missing / duplicate attribution checks in backend helper
+  const invalidRes = await referrals.attributeBusinessReferral({}, {
+    referralCode: "xx",
+    referredBusinessId: "b2",
+    referredOwnerId: "u2",
+  });
+  assert.deepEqual(invalidRes, { attributed: false, reason: "invalid_format" });
+
+  const dupMock = {
+    from(table) {
+      return {
+        select() { return this; },
+        eq() { return this; },
+        async maybeSingle() {
+          if (table === "business_referrals") {
+            return { data: { business_id: "b1", created_by: "u1", is_active: true }, error: null };
+          }
+          if (table === "businesses") {
+            return { data: { owner_id: "u1" }, error: null };
+          }
+          return { data: null, error: null };
+        },
+        async insert() {
+          return { error: { code: "23505", message: "duplicate key" } };
+        },
+      };
+    },
+  };
+  const dupRes = await referrals.attributeBusinessReferral(dupMock, {
+    referralCode: "SWAB12CD",
+    referredBusinessId: "b2",
+    referredOwnerId: "u2",
+  });
+  assert.deepEqual(dupRes, { attributed: false, reason: "already_attributed" });
+
+  // Onboarding/Signup avoid insecure browser storage for referral codes
+  for (const rel of [
+    "src/components/onboarding/onboarding-form.tsx",
+    "src/components/auth/signup-form.tsx",
+    "src/app/onboarding/page.tsx",
+    "src/app/auth/signup/page.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.doesNotMatch(src, /localStorage|sessionStorage/);
+  }
+});
+
+test("Storefront branding gating preserves saved settings on Starter and enforces entitlement + validation on API", () => {
+  const settingsRouteSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/api/v1/businesses/[businessId]/settings/route.ts"),
+    "utf8",
+  );
+  const settingsFormSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/dashboard/business-settings-form.tsx"),
+    "utf8",
+  );
+  const bizSchema = loadTsModule("src/schemas/business.ts");
+
+  // Server checks owner auth & Starter branding policy violation
+  assert.match(settingsRouteSrc, /requireApiBusinessAccess\(businessId,\s*\{\s*requireOwner:\s*true\s*\}\)/);
+  assert.match(settingsRouteSrc, /overview\.settings\.enforce_plan_limits\s*&&\s*!overview\.entitlements\.custom_branding/);
+  assert.match(settingsRouteSrc, /"POLICY_VIOLATION"/);
+
+  // Form locks gated branding controls, deletes branding keys when locked to preserve existing DB values, and shows Upgrade CTA
+  assert.match(settingsFormSrc, /Upgrade to \{brandingGate\.requiredPlanName\}/);
+  assert.match(settingsFormSrc, /if \(isBrandingLocked\)\s*\{\s*delete payload\.brandColor;/);
+  assert.match(settingsFormSrc, /disabled=\{!canEditProfile \|\| isBrandingLocked\}/);
+
+  // Invalid branding values rejected by Zod schema while valid Professional inputs pass
+  assert.equal(bizSchema.storefrontLayoutSchema.safeParse("compact").success, true);
+  assert.equal(bizSchema.storefrontLayoutSchema.safeParse("invalid_layout").success, false);
+  const validPatch = bizSchema.updateBusinessSettingsSchema.safeParse({
+    name: "Studio Aura",
+    categoryId: "11111111-1111-4111-8111-111111111111",
+    timezone: "Asia/Kolkata",
+    country: "IN",
+    brandColor: "#4338ca",
+    storefrontTagline: "Curated grooming sessions",
+    storefrontLayout: "compact",
+  });
+  assert.equal(validPatch.success, true);
+  const badTagline = bizSchema.updateBusinessSettingsSchema.safeParse({
+    name: "Studio Aura",
+    categoryId: "11111111-1111-4111-8111-111111111111",
+    timezone: "Asia/Kolkata",
+    country: "IN",
+    storefrontTagline: "x".repeat(121),
+  });
+  assert.equal(badTagline.success, false);
 });

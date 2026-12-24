@@ -221,14 +221,22 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let referralAttributed = false;
+  let referralAttribution = {
+    submitted: Boolean(input.referralCode),
+    attributed: false,
+    reason: input.referralCode ? ("not_evaluated" as string) : null,
+  };
   if (input.referralCode) {
     const refRes = await attributeBusinessReferral(admin, {
       referralCode: input.referralCode,
       referredBusinessId: business.id,
       referredOwnerId: user.id,
     });
-    referralAttributed = refRes.attributed;
+    referralAttribution = {
+      submitted: true,
+      attributed: refRes.attributed,
+      reason: refRes.reason,
+    };
   }
 
   await admin.from("audit_logs").insert({
@@ -240,9 +248,9 @@ export async function POST(request: NextRequest) {
     metadata: {
       slug: business.slug,
       initialStatus: business.status,
-      referralAttributed,
+      referralAttributed: referralAttribution.attributed,
     },
   });
 
-  return apiSuccess({ business }, 201);
+  return apiSuccess({ business, referralAttribution }, 201);
 }

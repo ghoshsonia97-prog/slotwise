@@ -4,6 +4,8 @@ import { BusinessSettingsForm } from "@/components/dashboard/business-settings-f
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { RazorpayPaymentsPanel } from "@/components/dashboard/razorpay-payments-panel";
 import { requireBusinessAccessPage } from "@/lib/auth/guards";
+import { loadBusinessSubscriptionOverview } from "@/lib/subscriptions/entitlements";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const metadata: Metadata = {
   title: "Business Profile & Settings",
@@ -20,11 +22,20 @@ async function BusinessSettingsContent({
     `/dashboard/${businessId}/settings`,
   );
 
-  const { data: categories } = await ctx.supabase
-    .from("categories")
-    .select("id, name, slug")
-    .eq("is_active", true)
-    .order("sort_order", { ascending: true });
+  const admin = createSupabaseAdminClient();
+  const [{ data: categories }, overview] = await Promise.all([
+    ctx.supabase
+      .from("categories")
+      .select("id, name, slug")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true }),
+    loadBusinessSubscriptionOverview(
+      admin,
+      ctx.business.id,
+      ctx.business.owner_id,
+      ctx.business.timezone,
+    ),
+  ]);
 
   return (
     <DashboardShell
@@ -37,6 +48,14 @@ async function BusinessSettingsContent({
           business={ctx.business}
           categories={categories ?? []}
           isOwner={ctx.membership.role === "owner"}
+          brandingGate={{
+            hasEntitlement: overview.entitlements.custom_branding,
+            enforcePlanLimits:
+              overview.schemaReady && overview.settings.enforce_plan_limits,
+            currentPlanName: overview.effectivePlan.name,
+            requiredPlanName: "Professional",
+            upgradeHref: `/dashboard/${ctx.business.id}/billing?plan=professional`,
+          }}
         />
         <RazorpayPaymentsPanel
           businessId={ctx.business.id}

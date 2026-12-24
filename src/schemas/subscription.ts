@@ -29,6 +29,14 @@ export const cancelSubscriptionSchema = z.object({
     .optional(),
 });
 
+export const cancelSubscriptionInvoiceSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .max(300, "Cancellation reason must be at most 300 characters.")
+    .optional(),
+});
+
 export const adminUpdatePlanSchema = z.object({
   planId: uuidSchema,
   name: z.string().trim().min(2).max(60),

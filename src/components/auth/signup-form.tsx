@@ -21,7 +21,15 @@ import { sanitizeNextPath } from "@/lib/auth/redirect";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { signupSchema, type SignupInput } from "@/schemas/auth";
 
-export function SignupForm({ nextPath }: { nextPath?: string }) {
+export function SignupForm({
+  nextPath,
+  selectedPlan,
+  referralCode,
+}: {
+  nextPath?: string;
+  selectedPlan?: string | null;
+  referralCode?: string | null;
+}) {
   const router = useRouter();
   const safeNext = sanitizeNextPath(nextPath, "/account");
   const [serverError, setServerError] = useState<string | null>(null);
@@ -152,6 +160,26 @@ export function SignupForm({ nextPath }: { nextPath?: string }) {
 
       <form onSubmit={handleSubmit(onSubmit)} noValidate>
         <CardContent className="space-y-4">
+          {(selectedPlan || referralCode) && (
+            <div className="rounded-md border border-primary/20 bg-accent/60 px-3 py-2 text-xs text-foreground">
+              {selectedPlan && (
+                <p>
+                  Selected plan:{" "}
+                  <span className="font-semibold capitalize">
+                    {selectedPlan.replace("_", " ")}
+                  </span>{" "}
+                  (carried into business onboarding after verification).
+                </p>
+              )}
+              {referralCode && (
+                <p className={selectedPlan ? "mt-1" : undefined}>
+                  Referral code{" "}
+                  <span className="font-mono font-semibold">{referralCode}</span>{" "}
+                  will be pre-filled when you register your business.
+                </p>
+              )}
+            </div>
+          )}
           {serverError && (
             <div
               role="alert"

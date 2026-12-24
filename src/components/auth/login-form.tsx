@@ -28,6 +28,7 @@ interface LoginFormProps {
 
 export function LoginForm({ nextPath, initialError }: LoginFormProps) {
   const router = useRouter();
+  const safeNext = nextPath ? sanitizeNextPath(nextPath, "/account") : null;
   const [serverError, setServerError] = useState<string | null>(
     initialError === "verification_failed"
       ? "Email verification link is invalid or expired. Please sign in or request a new link."
@@ -89,7 +90,9 @@ export function LoginForm({ nextPath, initialError }: LoginFormProps) {
       type: "signup",
       email: needsVerificationEmail,
       options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback`,
+        emailRedirectTo: safeNext
+          ? `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`
+          : `${window.location.origin}/auth/callback`,
       },
     });
 
@@ -212,7 +215,11 @@ export function LoginForm({ nextPath, initialError }: LoginFormProps) {
           <p className="text-center text-sm text-muted-foreground">
             Don&apos;t have an account?{" "}
             <Link
-              href="/auth/signup"
+              href={
+                safeNext
+                  ? `/auth/signup?next=${encodeURIComponent(safeNext)}`
+                  : "/auth/signup"
+              }
               className="font-medium text-primary hover:underline"
             >
               Create an account

@@ -1,16 +1,19 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import {
+  ArrowUpRight,
   BellRing,
   CheckCircle2,
   Globe,
   ImagePlus,
   Loader2,
   Lock,
+  Palette,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,10 +39,19 @@ import {
 } from "@/schemas/business";
 import type { Tables } from "@/types/database";
 
+export interface StorefrontBrandingGate {
+  hasEntitlement: boolean;
+  enforcePlanLimits: boolean;
+  currentPlanName: string;
+  requiredPlanName: string;
+  upgradeHref: string;
+}
+
 interface BusinessSettingsFormProps {
   business: Tables<"businesses">;
   categories: Pick<Tables<"categories">, "id" | "name" | "slug">[];
   isOwner: boolean;
+  brandingGate?: StorefrontBrandingGate;
 }
 
 const PROFILE_FIELDS = new Set<keyof UpdateBusinessSettingsFormValues>([
@@ -81,6 +93,7 @@ export function BusinessSettingsForm({
   business,
   categories,
   isOwner,
+  brandingGate,
 }: BusinessSettingsFormProps) {
   const router = useRouter();
   const { toast } = useToast();
@@ -89,6 +102,10 @@ export function BusinessSettingsForm({
     isOwner &&
     (business.status === "pending_verification" || business.status === "active");
   const canEditPolicies = isOwner && isVerified;
+  const hasBrandingEntitlement = brandingGate?.hasEntitlement ?? true;
+  const isBrandingLocked = Boolean(
+    brandingGate && brandingGate.enforcePlanLimits && !brandingGate.hasEntitlement,
+  );
 
   const supportedTimezones = getSupportedTimezones();
   const timezones =
@@ -223,8 +240,8 @@ export function BusinessSettingsForm({
     setServerError(null);
     setSaveSuccess(null);
 
-    const payload = canEditPolicies
-      ? values
+    const basePayload = canEditPolicies
+      ? { ...values }
       : {
           name: values.name,
           categoryId: values.categoryId,
@@ -241,6 +258,14 @@ export function BusinessSettingsForm({
           storefrontTagline: values.storefrontTagline,
           storefrontLayout: values.storefrontLayout,
         };
+
+    // Never overwrite or reject unrelated settings saves when branding is plan-gated
+    const payload = { ...basePayload };
+    if (isBrandingLocked) {
+      delete payload.brandColor;
+      delete payload.storefrontTagline;
+      delete payload.storefrontLayout;
+    }
 
     let response: Response;
     try {
@@ -489,50 +514,119 @@ export function BusinessSettingsForm({
             )}
           </div>
 
-          <div className="grid gap-4 rounded-lg border border-border bg-muted/25 p-3.5 sm:grid-cols-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="settings-brand-color">Storefront Accent (#RRGGBB)</Label>
-              <Input
-                id="settings-brand-color"
-                type="text"
-                placeholder="#4338CA"
-                maxLength={7}
-                disabled={!canEditProfile}
-                {...register("brandColor")}
-              />
-              {errors.brandColor && (
-                <p className="text-xs text-destructive">
-                  {errors.brandColor.message}
+          <div className="space-y-4 rounded-lg border border-border bg-muted/25 p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Palette className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <p className="text-sm font-medium text-foreground">
+                    Storefront Branding
+                  </p>
+                  {brandingGate && !hasBrandingEntitlement && (
+                    <Badge
+                      variant="outline"
+                      className="border-primary/25 bg-accent text-accent-foreground text-[11px]"
+                    >
+                      Requires {brandingGate.requiredPlanName}
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Customize the accent color, tagline, and header layout shown on your
+                  public booking storefront (<span className="font-mono">/b/{business.slug}</span>).
                 </p>
+              </div>
+
+              {brandingGate && !hasBrandingEntitlement && isOwner && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0"
+                  asChild
+                >
+                  <Link href={brandingGate.upgradeHref}>
+                    Upgrade to {brandingGate.requiredPlanName}
+                    <ArrowUpRight className="ml-1.5 h-3.5 w-3.5" />
+                  </Link>
+                </Button>
               )}
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="settings-tagline">Storefront Tagline</Label>
-              <Input
-                id="settings-tagline"
-                type="text"
-                placeholder="Precision studio care & appointments"
-                maxLength={120}
-                disabled={!canEditProfile}
-                {...register("storefrontTagline")}
-              />
-              {errors.storefrontTagline && (
-                <p className="text-xs text-destructive">
-                  {errors.storefrontTagline.message}
-                </p>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="settings-layout">Storefront Layout</Label>
-              <select
-                id="settings-layout"
-                disabled={!canEditProfile}
-                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60"
-                {...register("storefrontLayout")}
+
+            {brandingGate && !hasBrandingEntitlement && (
+              <div
+                className={`rounded-md border px-3 py-2 text-xs ${
+                  isBrandingLocked
+                    ? "border-amber-200 bg-amber-50 text-amber-900"
+                    : "border-border bg-background text-muted-foreground"
+                }`}
               >
-                <option value="classic">Classic Banner</option>
-                <option value="compact">Compact Header</option>
-              </select>
+                {isBrandingLocked ? (
+                  <>
+                    <span className="font-medium">
+                      Locked on {brandingGate.currentPlanName}:
+                    </span>{" "}
+                    Upgrade to {brandingGate.requiredPlanName} to modify custom branding.
+                    Any previously saved branding settings remain preserved safely.
+                  </>
+                ) : (
+                  <>
+                    Included in {brandingGate.requiredPlanName}+ once plan limit
+                    enforcement is enabled. Your workspace is on{" "}
+                    <span className="font-medium text-foreground">
+                      {brandingGate.currentPlanName}
+                    </span>
+                    .
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="settings-brand-color">Storefront Accent (#RRGGBB)</Label>
+                <Input
+                  id="settings-brand-color"
+                  type="text"
+                  placeholder="#4338CA"
+                  maxLength={7}
+                  disabled={!canEditProfile || isBrandingLocked}
+                  {...register("brandColor")}
+                />
+                {errors.brandColor && (
+                  <p className="text-xs text-destructive">
+                    {errors.brandColor.message}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="settings-tagline">Storefront Tagline</Label>
+                <Input
+                  id="settings-tagline"
+                  type="text"
+                  placeholder="Precision studio care & appointments"
+                  maxLength={120}
+                  disabled={!canEditProfile || isBrandingLocked}
+                  {...register("storefrontTagline")}
+                />
+                {errors.storefrontTagline && (
+                  <p className="text-xs text-destructive">
+                    {errors.storefrontTagline.message}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="settings-layout">Storefront Layout</Label>
+                <select
+                  id="settings-layout"
+                  disabled={!canEditProfile || isBrandingLocked}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60"
+                  {...register("storefrontLayout")}
+                >
+                  <option value="classic">Classic Banner</option>
+                  <option value="compact">Compact Header</option>
+                </select>
+              </div>
             </div>
           </div>
 

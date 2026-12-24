@@ -24,13 +24,17 @@ import {
   type CreateBusinessFormValues,
   type CreateBusinessInput,
 } from "@/schemas/business";
-import type { Tables } from "@/types/database";
+import type { PublicPlanSlug } from "@/lib/subscriptions/ui-helpers";
+import type { SubscriptionBillingInterval, Tables } from "@/types/database";
 
 interface OnboardingFormProps {
   categories: Pick<Tables<"categories">, "id" | "name" | "slug">[];
   defaultEmail: string;
   defaultTimezone: string;
   isEmailVerified: boolean;
+  defaultReferralCode?: string | null;
+  selectedPlan?: PublicPlanSlug | null;
+  selectedInterval?: SubscriptionBillingInterval;
 }
 
 function toSlug(value: string): string {
@@ -63,6 +67,9 @@ export function OnboardingForm({
   defaultEmail,
   defaultTimezone,
   isEmailVerified,
+  defaultReferralCode,
+  selectedPlan,
+  selectedInterval = "monthly",
 }: OnboardingFormProps) {
   const router = useRouter();
   const supportedTimezones = getSupportedTimezones();
@@ -76,6 +83,11 @@ export function OnboardingForm({
     id: string;
     name: string;
     slug: string;
+    referralAttribution?: {
+      submitted: boolean;
+      attributed: boolean;
+      reason: string | null;
+    };
   } | null>(null);
 
   const {
@@ -99,7 +111,7 @@ export function OnboardingForm({
       state: "",
       postalCode: "",
       country: "US",
-      referralCode: "",
+      referralCode: defaultReferralCode ?? "",
     },
   });
 
@@ -156,6 +168,7 @@ export function OnboardingForm({
       id: json.data.business.id,
       name: json.data.business.name,
       slug: json.data.business.slug,
+      referralAttribution: json.data.referralAttribution,
     });
     router.refresh();
   }
@@ -203,8 +216,32 @@ export function OnboardingForm({
             . A platform administrator will review and activate your storefront.
           </CardDescription>
         </CardHeader>
+        {createdBusiness.referralAttribution?.submitted && (
+          <CardContent className="pt-0">
+            <p
+              className={`rounded-md border px-3 py-2 text-xs ${
+                createdBusiness.referralAttribution.attributed
+                  ? "border-primary/20 bg-accent/60 text-foreground"
+                  : "border-amber-200 bg-amber-50 text-amber-900"
+              }`}
+            >
+              {createdBusiness.referralAttribution.attributed
+                ? "Referral attribution has been recorded for your business."
+                : "Your business was created, though the entered referral code could not be attributed (inactive, unrecognized, or self-referral rejected)."}
+            </p>
+          </CardContent>
+        )}
         <CardFooter className="flex flex-wrap gap-3">
-          <Button asChild>
+          {selectedPlan && (
+            <Button asChild>
+              <Link
+                href={`/dashboard/${createdBusiness.id}/billing?plan=${selectedPlan}${selectedPlan !== "starter" ? `&interval=${selectedInterval}` : ""}`}
+              >
+                Continue to {selectedPlan.replace("_", " ")} Plan
+              </Link>
+            </Button>
+          )}
+          <Button variant={selectedPlan ? "outline" : "default"} asChild>
             <Link href={`/dashboard/${createdBusiness.id}`}>
               Open Business Dashboard
             </Link>
@@ -471,6 +508,11 @@ export function OnboardingForm({
                 maxLength={20}
                 {...register("referralCode")}
               />
+              {defaultReferralCode && (
+                <p className="text-[11px] text-primary">
+                  Pre-filled from your invite link. Verified on submit (self-referrals are rejected).
+                </p>
+              )}
               {errors.referralCode && (
                 <p className="text-xs text-destructive">
                   {errors.referralCode.message}
@@ -478,8 +520,9 @@ export function OnboardingForm({
               )}
             </div>
             <div className="flex items-center text-xs text-muted-foreground">
-              Every newly approved business starts on Starter FREE and includes one
-              14-day Professional free trial per owner account.
+              {selectedPlan
+                ? `Every newly approved business starts on Starter FREE. Your selected ${selectedPlan.replace("_", " ")} plan preference is linked on your Billing page.`
+                : "Every newly approved business starts on Starter FREE and includes one 14-day Professional free trial per owner account."}
             </div>
           </div>
         </CardContent>

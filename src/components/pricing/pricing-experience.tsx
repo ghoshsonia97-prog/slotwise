@@ -14,6 +14,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { formatInrSubunits } from "@/lib/subscriptions/entitlements";
+import { buildPricingPlanHref } from "@/lib/subscriptions/ui-helpers";
 import type {
   PlatformBillingSettingsRecord,
   SubscriptionPlanRecord,
@@ -25,6 +26,7 @@ interface PricingExperienceProps {
   settings: PlatformBillingSettingsRecord;
   isSignedIn: boolean;
   hasBusiness: boolean;
+  primaryBusinessId?: string | null;
 }
 
 const FAQS = [
@@ -51,11 +53,14 @@ export function PricingExperience({
   settings,
   isSignedIn,
   hasBusiness,
+  primaryBusinessId,
 }: PricingExperienceProps) {
   const [interval, setInterval] = useState<SubscriptionBillingInterval>("monthly");
 
   const primaryCtaHref = hasBusiness
-    ? "/dashboard"
+    ? primaryBusinessId
+      ? `/dashboard/${encodeURIComponent(primaryBusinessId)}/billing`
+      : "/dashboard"
     : isSignedIn
       ? "/onboarding"
       : "/auth/signup";
@@ -204,7 +209,15 @@ export function PricingExperience({
                     variant={isHighlighted ? "default" : "outline"}
                     className="w-full"
                   >
-                    <Link href={primaryCtaHref}>
+                    <Link
+                      href={buildPricingPlanHref({
+                        planSlug: plan.slug,
+                        interval,
+                        isSignedIn,
+                        hasBusiness,
+                        primaryBusinessId,
+                      })}
+                    >
                       {plan.slug === "starter"
                         ? primaryCtaLabel
                         : plan.slug === "custom"

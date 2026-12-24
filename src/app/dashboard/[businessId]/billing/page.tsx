@@ -7,7 +7,13 @@ import {
   isSubscriptionSchemaMissingError,
   loadBusinessSubscriptionOverview,
 } from "@/lib/subscriptions/entitlements";
+import {
+  normalizeBillingInterval,
+  normalizePublicPlanSlug,
+  resolveSupportDestination,
+} from "@/lib/subscriptions/ui-helpers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { getPublicEnv, getPublicSupportConfig } from "@/schemas/env";
 
 export const metadata: Metadata = {
   title: "Billing & Subscription",
@@ -15,10 +21,16 @@ export const metadata: Metadata = {
 
 async function BusinessBillingContent({
   params,
+  searchParams,
 }: {
   params: Promise<{ businessId: string }>;
+  searchParams: Promise<{ plan?: string; interval?: string }>;
 }) {
-  const { businessId } = await params;
+  const [{ businessId }, queryParams] = await Promise.all([params, searchParams]);
+  const selectedPlanSlug = normalizePublicPlanSlug(queryParams.plan);
+  const selectedInterval = queryParams.interval
+    ? normalizeBillingInterval(queryParams.interval)
+    : undefined;
   const ctx = await requireBusinessAccessPage(
     businessId,
     `/dashboard/${businessId}/billing`,
@@ -51,6 +63,11 @@ async function BusinessBillingContent({
     isSubscriptionSchemaMissingError(refRes.error) ||
     isSubscriptionSchemaMissingError(convRes.error);
 
+  const publicEnv = getPublicEnv();
+  const supportDestination = resolveSupportDestination(getPublicSupportConfig());
+  const snapshotIso = new Date().toISOString();
+  const serverNowMs = Date.parse(snapshotIso);
+
   return (
     <DashboardShell
       business={ctx.business}
@@ -60,7 +77,13 @@ async function BusinessBillingContent({
       <BillingManager
         businessId={ctx.business.id}
         businessName={ctx.business.name}
+        businessStatus={ctx.business.status}
         isOwner={ctx.membership.role === "owner"}
+        appOrigin={publicEnv.NEXT_PUBLIC_APP_URL}
+        serverNowMs={serverNowMs}
+        supportDestination={supportDestination}
+        initialSelectedPlan={selectedPlanSlug}
+        initialInterval={selectedInterval}
         initialOverview={overview}
         initialReferral={refSchemaMissing ? null : (refRes.data ?? null)}
         initialConversions={refSchemaMissing ? [] : (convRes.data ?? [])}
@@ -71,8 +94,10 @@ async function BusinessBillingContent({
 
 export default function BusinessBillingPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ businessId: string }>;
+  searchParams: Promise<{ plan?: string; interval?: string }>;
 }) {
   return (
     <Suspense
@@ -85,7 +110,7 @@ export default function BusinessBillingPage({
         </div>
       }
     >
-      <BusinessBillingContent params={params} />
+      <BusinessBillingContent params={params} searchParams={searchParams} />
     </Suspense>
   );
 }

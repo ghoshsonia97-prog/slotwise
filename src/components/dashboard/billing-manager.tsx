@@ -1,18 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  CalendarClock,
   Check,
   CheckCircle2,
   Copy,
   CreditCard,
   Gift,
+  HelpCircle,
   Loader2,
   Receipt,
   RotateCcw,
+  Share2,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,7 +28,16 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Label } from "@/components/ui/label";
 import {
   Table,
   TableBody,
@@ -33,18 +46,40 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { formatInrSubunits } from "@/lib/subscriptions/entitlements";
+import {
+  buildReferralShareUrl,
+  canShowTrialCta,
+  formatSubscriptionDate,
+  getScheduledPlanChangeNotice,
+  isInvoiceCancellable,
+  type PublicPlanSlug,
+  type SupportDestination,
+} from "@/lib/subscriptions/ui-helpers";
 import type {
   BusinessSubscriptionOverview,
   ReferralConversionSummary,
+  SubscriptionInvoiceRecord,
 } from "@/lib/subscriptions/types";
-import type { SubscriptionBillingInterval, SubscriptionStatus } from "@/types/database";
+import type {
+  BusinessStatus,
+  SubscriptionBillingInterval,
+  SubscriptionInvoiceStatus,
+  SubscriptionStatus,
+} from "@/types/database";
 
 interface BillingManagerProps {
   businessId: string;
   businessName: string;
+  businessStatus?: BusinessStatus;
   isOwner: boolean;
+  appOrigin?: string;
+  serverNowMs?: number;
+  supportDestination?: SupportDestination | null;
+  initialSelectedPlan?: PublicPlanSlug | null;
+  initialInterval?: SubscriptionBillingInterval;
   initialOverview: BusinessSubscriptionOverview;
   initialReferral: {
     referral_code: string;
@@ -84,26 +119,47 @@ const SUB_STATUS_BADGE: Record<
     className: "border-red-200 bg-red-50 text-red-700",
   },
   incomplete: {
-    label: "Pending Payment",
+    label: "Pending Activation",
     className: "border-amber-200 bg-amber-50 text-amber-800",
   },
 };
 
-function formatDate(iso: string | null): string {
-  if (!iso) return "—";
-  try {
-    return new Intl.DateTimeFormat("en-IN", {
-      dateStyle: "medium",
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
-}
+const INVOICE_STATUS_META: Record<
+  SubscriptionInvoiceStatus,
+  { label: string; className: string }
+> = {
+  draft: {
+    label: "Draft",
+    className: "border-slate-200 bg-slate-100 text-slate-700",
+  },
+  open: {
+    label: "Pending Payment",
+    className: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  paid: {
+    label: "Paid",
+    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  void: {
+    label: "Cancelled",
+    className: "border-slate-200 bg-slate-100 text-slate-600",
+  },
+  uncollectible: {
+    label: "Uncollectible",
+    className: "border-red-200 bg-red-50 text-red-700",
+  },
+};
 
 export function BillingManager({
   businessId,
   businessName,
+  businessStatus,
   isOwner,
+  appOrigin,
+  serverNowMs = 0,
+  supportDestination = null,
+  initialSelectedPlan = null,
+  initialInterval,
   initialOverview,
   initialReferral,
   initialConversions,
@@ -114,16 +170,67 @@ export function BillingManager({
   const [referral, setReferral] = useState(initialReferral);
   const [conversions] = useState(initialConversions);
   const [interval, setInterval] = useState<SubscriptionBillingInterval>(
-    initialOverview.subscription?.billing_interval ?? "monthly",
+    initialInterval ?? initialOverview.subscription?.billing_interval ?? "monthly",
   );
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [trialBlockedByServer, setTrialBlockedByServer] = useState(false);
+
+  // Cancellation dialog state
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // Invoice cancellation feedback state
+  const [invoiceFeedback, setInvoiceFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  // Referral sharing state
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedSupportRef, setCopiedSupportRef] = useState<string | null>(null);
+  const subscribeNoop = () => () => {};
+  const canNativeShare = useSyncExternalStore(
+    subscribeNoop,
+    () => typeof navigator !== "undefined" && typeof navigator.share === "function",
+    () => false,
+  );
+  const runtimeOrigin = useSyncExternalStore(
+    subscribeNoop,
+    () => (typeof window !== "undefined" ? window.location.origin : null),
+    () => null,
+  );
 
   const sub = overview.subscription;
   const statusInfo = sub
     ? SUB_STATUS_BADGE[sub.status]
     : SUB_STATUS_BADGE.active;
   const planById = new Map(overview.allPlans.map((p) => [p.id, p]));
+  const openInvoices = overview.invoices.filter((inv) => inv.status === "open");
+
+  const scheduledChangeNotice = getScheduledPlanChangeNotice({
+    subscription: sub,
+    pendingPlanName: overview.pendingPlan?.name,
+    effectivePlanName: overview.effectivePlan.name,
+  });
+
+  const trialCtaVisible = canShowTrialCta({
+    isOwner,
+    schemaReady: overview.schemaReady,
+    trialEligibleForOwner: overview.trialEligibleForOwner,
+    businessStatus,
+    subscription: sub,
+    effectivePlanMonthlySubunits: overview.effectivePlan.monthly_price_subunits,
+    backendBlocked: trialBlockedByServer,
+    nowMs: serverNowMs,
+  });
+
+  const resolvedOrigin =
+    appOrigin && appOrigin.trim().length > 0 ? appOrigin : runtimeOrigin;
+  const referralShareUrl = referral
+    ? buildReferralShareUrl(referral.referral_code, resolvedOrigin)
+    : null;
 
   async function refreshOverview() {
     const res = await fetch(`/api/v1/businesses/${businessId}/subscription`, {
@@ -137,6 +244,7 @@ export function BillingManager({
   }
 
   async function handleStartTrial() {
+    if (busyAction !== null) return;
     setBusyAction("trial");
     try {
       const res = await fetch(
@@ -145,11 +253,15 @@ export function BillingManager({
       );
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status === 409) {
+          setTrialBlockedByServer(true);
+        }
         toast({
           title: "Trial unavailable",
           description: json?.error?.message ?? "Unable to activate free trial.",
           variant: "error",
         });
+        await refreshOverview();
         return;
       }
       toast({
@@ -164,7 +276,9 @@ export function BillingManager({
   }
 
   async function handleChangePlan(planSlug: string) {
+    if (busyAction !== null) return;
     setBusyAction(`plan:${planSlug}`);
+    setInvoiceFeedback(null);
     try {
       const res = await fetch(
         `/api/v1/businesses/${businessId}/subscription/change-plan`,
@@ -190,10 +304,10 @@ export function BillingManager({
             ? "Switched to Starter"
             : outcome === "downgrade_scheduled"
               ? "Downgrade scheduled"
-              : "Upgrade invoice created",
+              : "Upgrade request recorded",
         description:
           outcome === "pending_payment_verification"
-            ? `Invoice ${json?.data?.invoiceNumber ?? ""} created as open/incomplete pending verified subscription payment.`
+            ? `Pending request ${json?.data?.invoiceNumber ?? ""} recorded. Your plan stays ${overview.effectivePlan.name} until activation completes.`
             : "Your subscription details have been updated.",
         variant: "success",
       });
@@ -203,39 +317,98 @@ export function BillingManager({
     }
   }
 
-  async function handleCancel() {
+  async function handleConfirmCancel() {
+    if (busyAction !== null) return;
     setBusyAction("cancel");
+    setCancelError(null);
     try {
       const res = await fetch(
         `/api/v1/businesses/${businessId}/subscription/cancel`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ immediate: false }),
+          body: JSON.stringify({
+            immediate: false,
+            reason: cancelReason.trim() ? cancelReason.trim() : undefined,
+          }),
         },
       );
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        const message =
+          json?.error?.message ?? "Unable to cancel subscription right now.";
+        setCancelError(message);
         toast({
           title: "Cancellation failed",
-          description: json?.error?.message ?? "Unable to cancel subscription.",
+          description: message,
           variant: "error",
         });
         return;
       }
+
+      setCancelDialogOpen(false);
+      setCancelReason("");
       toast({
         title: "Subscription cancelled",
-        description:
-          "Existing appointments and customer records remain completely intact.",
+        description: json?.data?.cancelAtPeriodEnd
+          ? "Your plan will remain active until the end of your current billing period."
+          : "Existing appointments and customer records remain completely intact.",
         variant: "success",
       });
       await refreshOverview();
+    } catch {
+      setCancelError("Network error while cancelling subscription.");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleCancelPendingInvoice(inv: SubscriptionInvoiceRecord) {
+    if (busyAction !== null || !isInvoiceCancellable(inv)) return;
+    setBusyAction(`cancel-invoice:${inv.id}`);
+    setInvoiceFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/businesses/${businessId}/subscription/invoices/${inv.id}/cancel`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        },
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg =
+          json?.error?.message ??
+          "Unable to cancel this pending request. Please contact support with your invoice reference.";
+        setInvoiceFeedback({ type: "error", message: msg });
+        toast({
+          title: "Cannot cancel request",
+          description: msg,
+          variant: "error",
+        });
+        await refreshOverview();
+        return;
+      }
+
+      const successMsg = `Pending request ${inv.invoice_number} has been cancelled.`;
+      setInvoiceFeedback({ type: "success", message: successMsg });
+      toast({
+        title: "Request cancelled",
+        description: successMsg,
+        variant: "success",
+      });
+      await refreshOverview();
+    } catch {
+      const errMsg = "Network error while cancelling the pending request.";
+      setInvoiceFeedback({ type: "error", message: errMsg });
     } finally {
       setBusyAction(null);
     }
   }
 
   async function handleReactivate() {
+    if (busyAction !== null) return;
     setBusyAction("reactivate");
     try {
       const res = await fetch(
@@ -264,6 +437,7 @@ export function BillingManager({
   }
 
   async function handleGenerateReferral() {
+    if (busyAction !== null) return;
     setBusyAction("referral");
     try {
       const res = await fetch(`/api/v1/businesses/${businessId}/referrals`, {
@@ -294,23 +468,59 @@ export function BillingManager({
     }
   }
 
-  async function handleCopyReferral(code: string) {
+  async function handleCopyText(
+    value: string,
+    mode: "code" | "link" | "support",
+    fallbackTitle: string,
+  ) {
     try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
+      await navigator.clipboard.writeText(value);
+      if (mode === "code") {
+        setCopiedCode(true);
+        setTimeout(() => setCopiedCode(false), 2000);
+      } else if (mode === "link") {
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2000);
+      } else {
+        setCopiedSupportRef(value);
+        setTimeout(() => setCopiedSupportRef(null), 2000);
+      }
       toast({
-        title: "Copy code",
-        description: `Referral code: ${code}`,
+        title: fallbackTitle,
+        description: value,
         variant: "success",
       });
+    } catch {
+      toast({
+        title: fallbackTitle,
+        description: value,
+        variant: "success",
+      });
+    }
+  }
+
+  async function handleNativeShare(shareUrl: string, code: string) {
+    if (typeof navigator === "undefined" || typeof navigator.share !== "function") {
+      return;
+    }
+    try {
+      await navigator.share({
+        title: `Join Slotwise with ${businessName}'s referral`,
+        text: `Register your business on Slotwise using referral code ${code}.`,
+        url: shareUrl,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
+      await handleCopyText(shareUrl, "link", "Referral link ready to paste");
     }
   }
 
   const canCancel =
     isOwner &&
     sub &&
+    !sub.cancel_at_period_end &&
     (sub.status === "trialing" ||
       (sub.status === "active" && overview.effectivePlan.slug !== "starter") ||
       sub.status === "incomplete");
@@ -319,6 +529,11 @@ export function BillingManager({
     isOwner &&
     sub &&
     (sub.status === "cancelled" || sub.status === "expired");
+
+  const hasFuturePaidPeriod =
+    sub?.status === "active" &&
+    Boolean(sub.current_period_end) &&
+    new Date(sub.current_period_end!).getTime() > serverNowMs;
 
   return (
     <div className="space-y-6">
@@ -331,7 +546,7 @@ export function BillingManager({
         </h2>
         <p className="text-sm text-muted-foreground">
           Manage your Slotwise SaaS subscription, trial timeline, plan allowances,
-          invoices, and business referral code.
+          pending upgrade requests, and business referral link.
         </p>
       </div>
 
@@ -342,6 +557,22 @@ export function BillingManager({
             Subscription database migration has not been applied to this database
             yet. Showing default Starter plan safely.
           </span>
+        </div>
+      )}
+
+      {scheduledChangeNotice && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <CalendarClock className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-medium">{scheduledChangeNotice}</p>
+            <p className="mt-0.5 text-xs text-amber-800">
+              All existing appointments, services, and customer records remain
+              intact when the plan transition completes.
+            </p>
+          </div>
         </div>
       )}
 
@@ -367,9 +598,9 @@ export function BillingManager({
             </div>
             <CardDescription className="mt-1">
               {sub?.status === "trialing" && overview.trialDaysRemaining !== null
-                ? `${overview.trialDaysRemaining} day(s) remaining in your Professional trial (ends ${formatDate(sub.trial_ends_at)}).`
-                : sub?.status === "incomplete" && overview.pendingPlan
-                  ? `Upgrade to ${overview.pendingPlan.name} is pending verified payment settlement.`
+                ? `${overview.trialDaysRemaining} day(s) remaining in your Professional trial (ends ${formatSubscriptionDate(sub.trial_ends_at)}).`
+                : openInvoices.length > 0 && overview.pendingPlan && !sub?.cancel_at_period_end
+                  ? `Request for ${overview.pendingPlan.name} is pending activation/payment. Your workspace remains on ${overview.effectivePlan.name} until completed.`
                   : sub?.status === "expired"
                     ? "Your previous cycle expired. Existing appointments and customer records remain preserved on Starter."
                     : overview.effectivePlan.description}
@@ -377,24 +608,21 @@ export function BillingManager({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {isOwner &&
-              overview.schemaReady &&
-              overview.trialEligibleForOwner &&
-              sub?.status !== "trialing" && (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleStartTrial}
-                  disabled={busyAction !== null}
-                >
-                  {busyAction === "trial" ? (
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                  )}
-                  Start {overview.settings.default_trial_days}-Day Pro Trial
-                </Button>
-              )}
+            {trialCtaVisible && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleStartTrial}
+                disabled={busyAction !== null}
+              >
+                {busyAction === "trial" ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                Start {overview.settings.default_trial_days}-Day Pro Trial
+              </Button>
+            )}
             {canReactivate && overview.schemaReady && (
               <Button
                 type="button"
@@ -403,7 +631,11 @@ export function BillingManager({
                 onClick={handleReactivate}
                 disabled={busyAction !== null}
               >
-                <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                {busyAction === "reactivate" ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                )}
                 Reactivate
               </Button>
             )}
@@ -412,7 +644,10 @@ export function BillingManager({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={handleCancel}
+                onClick={() => {
+                  setCancelError(null);
+                  setCancelDialogOpen(true);
+                }}
                 disabled={busyAction !== null}
               >
                 Cancel Plan
@@ -447,8 +682,8 @@ export function BillingManager({
             <p className="text-xs text-muted-foreground">Renewal / Trial End</p>
             <p className="mt-1 text-sm font-semibold text-foreground">
               {sub?.status === "trialing"
-                ? formatDate(sub.trial_ends_at)
-                : formatDate(sub?.current_period_end ?? null)}
+                ? formatSubscriptionDate(sub.trial_ends_at)
+                : formatSubscriptionDate(sub?.current_period_end ?? null)}
             </p>
           </div>
           <div className="rounded-lg border border-border bg-muted/30 p-3.5">
@@ -462,6 +697,167 @@ export function BillingManager({
         </CardContent>
       </Card>
 
+      {/* Pending Upgrade Requests */}
+      {openInvoices.length > 0 && (
+        <Card className="border-amber-200 bg-card">
+          <CardHeader className="border-b border-border/70 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-1">
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                  <Receipt className="h-4 w-4 text-amber-700" />
+                  Pending Upgrade Requests ({openInvoices.length})
+                </CardTitle>
+                <CardDescription>
+                  These are unfulfilled subscription requests—not active plans or
+                  paid receipts. Your plan will not switch until payment or
+                  manual activation settles.
+                </CardDescription>
+              </div>
+              <Badge
+                variant="outline"
+                className="border-amber-200 bg-amber-50 text-amber-800"
+              >
+                {overview.billingEnabled
+                  ? "Awaiting Payment Verification"
+                  : "Manual Activation Required"}
+              </Badge>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-3 pt-4">
+            {invoiceFeedback && (
+              <div
+                role={invoiceFeedback.type === "error" ? "alert" : "status"}
+                className={`rounded-md border px-3 py-2 text-xs ${
+                  invoiceFeedback.type === "error"
+                    ? "border-destructive/30 bg-destructive/10 text-destructive"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                }`}
+              >
+                {invoiceFeedback.message}
+              </div>
+            )}
+
+            {openInvoices.map((inv) => {
+              const requestedPlan = planById.get(inv.plan_id);
+              const isCancelling = busyAction === `cancel-invoice:${inv.id}`;
+              const refText = `Invoice ${inv.invoice_number} | Business ${businessId} | Plan ${requestedPlan?.name ?? "Paid Plan"} (${inv.billing_interval})`;
+
+              return (
+                <div
+                  key={inv.id}
+                  className="flex flex-col gap-4 rounded-lg border border-border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {inv.invoice_number}
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={INVOICE_STATUS_META[inv.status].className}
+                      >
+                        Pending Activation (Not Paid)
+                      </Badge>
+                    </div>
+                    <p className="text-sm font-medium text-foreground">
+                      Requested plan:{" "}
+                      {requestedPlan?.name ?? "Subscription Plan"} (
+                      {inv.billing_interval}) ·{" "}
+                      <span className="tabular-nums">
+                        {formatInrSubunits(inv.amount_subunits, inv.currency)}
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Requested on {formatSubscriptionDate(inv.issued_at)}
+                      {inv.period_start && inv.period_end
+                        ? ` · Period ${formatSubscriptionDate(inv.period_start)} – ${formatSubscriptionDate(inv.period_end)}`
+                        : " · Period starts after verified activation"}
+                    </p>
+                    {!overview.billingEnabled && (
+                      <p className="flex items-start gap-1.5 pt-1 text-xs text-muted-foreground">
+                        <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                        <span>
+                          Online subscription checkout is currently disabled. No
+                          charge has been collected; share this request reference
+                          with Slotwise support for manual review or cancel it
+                          below.
+                        </span>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {supportDestination ? (
+                      <Button variant="outline" size="sm" asChild>
+                        <a
+                          href={
+                            supportDestination.kind === "email"
+                              ? `${supportDestination.href}?subject=${encodeURIComponent(
+                                  `Slotwise Subscription Request ${inv.invoice_number}`,
+                                )}`
+                              : supportDestination.href
+                          }
+                          target={
+                            supportDestination.kind === "url"
+                              ? "_blank"
+                              : undefined
+                          }
+                          rel={
+                            supportDestination.kind === "url"
+                              ? "noopener noreferrer"
+                              : undefined
+                          }
+                        >
+                          {supportDestination.label}
+                        </a>
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          handleCopyText(
+                            refText,
+                            "support",
+                            "Support reference copied",
+                          )
+                        }
+                      >
+                        {copiedSupportRef === refText ? (
+                          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        Copy Request Reference
+                      </Button>
+                    )}
+
+                    {isOwner && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busyAction !== null}
+                        onClick={() => handleCancelPendingInvoice(inv)}
+                      >
+                        {isCancelling ? (
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <XCircle className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        Cancel Request
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Plan Comparison & Upgrade/Downgrade */}
       <div className="space-y-4">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -470,8 +866,8 @@ export function BillingManager({
               Compare &amp; Switch Plans
             </h3>
             <p className="text-xs text-muted-foreground">
-              Paid upgrades generate an open invoice in `incomplete` status until
-              verified payment settles.
+              Paid upgrades create a pending invoice request until verified
+              payment or authorized activation completes.
             </p>
           </div>
 
@@ -504,6 +900,7 @@ export function BillingManager({
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           {overview.allPlans.map((plan) => {
             const isCurrent = overview.effectivePlan.slug === plan.slug;
+            const isHighlightedFromPricing = initialSelectedPlan === plan.slug;
             const subunits =
               interval === "annual"
                 ? plan.annual_price_subunits
@@ -514,23 +911,37 @@ export function BillingManager({
               <Card
                 key={plan.id}
                 className={`flex flex-col justify-between border bg-card ${
-                  isCurrent ? "border-primary ring-1 ring-primary/20" : "border-border"
+                  isCurrent
+                    ? "border-primary ring-1 ring-primary/20"
+                    : isHighlightedFromPricing
+                      ? "border-primary/60 ring-1 ring-primary/15"
+                      : "border-border"
                 }`}
               >
                 <div>
                   <CardHeader className="pb-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <CardTitle className="text-base font-semibold">
                         {plan.name}
                       </CardTitle>
-                      {isCurrent && (
-                        <Badge
-                          variant="outline"
-                          className="border-primary/30 bg-accent text-accent-foreground text-[10px]"
-                        >
-                          Current
-                        </Badge>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {isHighlightedFromPricing && !isCurrent && (
+                          <Badge
+                            variant="outline"
+                            className="border-primary/25 bg-accent/60 text-accent-foreground text-[10px]"
+                          >
+                            Selected
+                          </Badge>
+                        )}
+                        {isCurrent && (
+                          <Badge
+                            variant="outline"
+                            className="border-primary/30 bg-accent text-accent-foreground text-[10px]"
+                          >
+                            Current
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                     <div className="pt-1">
                       <span className="text-2xl font-semibold tabular-nums text-foreground">
@@ -617,12 +1028,18 @@ export function BillingManager({
                       <TableHead>Plan</TableHead>
                       <TableHead>Amount</TableHead>
                       <TableHead>Status</TableHead>
-                      <TableHead>Issued</TableHead>
+                      <TableHead>Dates</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {overview.invoices.map((inv) => {
                       const plan = planById.get(inv.plan_id);
+                      const statusMeta = INVOICE_STATUS_META[inv.status];
+                      const cancellable = isOwner && isInvoiceCancellable(inv);
+                      const isCancelling =
+                        busyAction === `cancel-invoice:${inv.id}`;
+
                       return (
                         <TableRow key={inv.id}>
                           <TableCell className="font-mono text-xs">
@@ -635,12 +1052,39 @@ export function BillingManager({
                             {formatInrSubunits(inv.amount_subunits, inv.currency)}
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="capitalize text-[11px]">
-                              {inv.status}
+                            <Badge
+                              variant="outline"
+                              className={statusMeta.className}
+                            >
+                              {statusMeta.label}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {formatDate(inv.issued_at)}
+                            <div>Issued {formatSubscriptionDate(inv.issued_at)}</div>
+                            {inv.paid_at && (
+                              <div>Paid {formatSubscriptionDate(inv.paid_at)}</div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {cancellable ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={busyAction !== null}
+                                onClick={() => handleCancelPendingInvoice(inv)}
+                              >
+                                {isCancelling ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  "Cancel Request"
+                                )}
+                              </Button>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">
+                                —
+                              </span>
+                            )}
                           </TableCell>
                         </TableRow>
                       );
@@ -656,7 +1100,7 @@ export function BillingManager({
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg font-semibold">
               <Gift className="h-4 w-4 text-primary" />
-              Business Referral Code
+              Business Referral Program
             </CardTitle>
             <CardDescription>
               Invite fellow service businesses to Slotwise and track verified
@@ -667,14 +1111,26 @@ export function BillingManager({
             {referral ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3 py-2.5">
-                  <span className="font-mono text-sm font-semibold tracking-wider text-foreground">
-                    {referral.referral_code}
-                  </span>
+                  <div>
+                    <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Referral Code
+                    </p>
+                    <span className="font-mono text-sm font-semibold tracking-wider text-foreground">
+                      {referral.referral_code}
+                    </span>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => handleCopyReferral(referral.referral_code)}
+                    aria-label="Copy referral code"
+                    onClick={() =>
+                      handleCopyText(
+                        referral.referral_code,
+                        "code",
+                        "Referral code copied",
+                      )
+                    }
                   >
                     {copiedCode ? (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
@@ -683,6 +1139,56 @@ export function BillingManager({
                     )}
                   </Button>
                 </div>
+
+                {referralShareUrl && (
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
+                    <p className="text-[11px] font-medium text-foreground">
+                      Shareable Signup Link
+                    </p>
+                    <p className="truncate font-mono text-[11px] text-muted-foreground">
+                      {referralShareUrl}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        onClick={() =>
+                          handleCopyText(
+                            referralShareUrl,
+                            "link",
+                            "Referral link copied",
+                          )
+                        }
+                      >
+                        {copiedLink ? (
+                          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        {copiedLink ? "Link Copied" : "Copy Link"}
+                      </Button>
+                      {canNativeShare && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            handleNativeShare(
+                              referralShareUrl,
+                              referral.referral_code,
+                            )
+                          }
+                        >
+                          <Share2 className="mr-1.5 h-3.5 w-3.5" />
+                          Share
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-md border border-border p-2">
                     <p className="text-base font-semibold tabular-nums">
@@ -716,9 +1222,9 @@ export function BillingManager({
             ) : (
               <div className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Generate a unique referral code for your business. Rewards are
-                  subject to approved program terms; no automatic payouts are
-                  issued.
+                  Generate a unique referral code and shareable link for your
+                  business. Self-referrals are blocked automatically, and no
+                  automatic payouts are issued.
                 </p>
                 {isOwner && overview.schemaReady && (
                   <Button
@@ -740,6 +1246,115 @@ export function BillingManager({
           </CardContent>
         </Card>
       </div>
+
+      {/* Cancellation Confirmation Dialog */}
+      <Dialog
+        open={cancelDialogOpen}
+        onOpenChange={(open) => {
+          if (busyAction === "cancel") return;
+          setCancelDialogOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Confirm subscription cancellation</DialogTitle>
+            <DialogDescription>
+              Review how cancelling affects{" "}
+              <span className="font-medium text-foreground">{businessName}</span>{" "}
+              before confirming.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Current plan</span>
+                <span className="font-semibold text-foreground">
+                  {overview.effectivePlan.name} ({statusInfo.label})
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">
+                  {sub?.status === "trialing"
+                    ? "Trial end date"
+                    : "Current period end"}
+                </span>
+                <span className="font-medium text-foreground">
+                  {sub?.status === "trialing"
+                    ? formatSubscriptionDate(sub.trial_ends_at)
+                    : formatSubscriptionDate(sub?.current_period_end)}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+              <p className="font-medium">What happens next</p>
+              <p>
+                {hasFuturePaidPeriod
+                  ? `Access to ${overview.effectivePlan.name} features continues until ${formatSubscriptionDate(sub?.current_period_end)}, after which your business automatically switches to the free Starter plan.`
+                  : sub?.status === "trialing"
+                    ? "Cancelling ends your Professional free trial immediately and returns your business to the free Starter plan."
+                    : "Pending plan requests are cleared and your business switches to the free Starter plan."}
+              </p>
+              <p>
+                All existing appointments, services, and customer histories remain
+                completely preserved.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="cancel-sub-reason" className="text-xs">
+                Reason for cancelling{" "}
+                <span className="font-normal text-muted-foreground">
+                  (Optional)
+                </span>
+              </Label>
+              <Textarea
+                id="cancel-sub-reason"
+                rows={2}
+                maxLength={300}
+                placeholder="Let us know why you are cancelling..."
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                disabled={busyAction === "cancel"}
+              />
+            </div>
+
+            {cancelError && (
+              <div
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {cancelError}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busyAction === "cancel"}
+              onClick={() => setCancelDialogOpen(false)}
+            >
+              Keep Plan
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={busyAction !== null}
+              onClick={handleConfirmCancel}
+            >
+              {busyAction === "cancel" && (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              )}
+              Confirm Cancellation
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

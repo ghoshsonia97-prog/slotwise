@@ -56,9 +56,16 @@ async function PricingContent() {
         }
       : DEFAULT_BILLING_SETTINGS;
 
-  const hasBusiness = Boolean(
-    authCtx?.memberships.some((m) => m.is_active && m.business !== null),
-  );
+  const activeMemberships =
+    authCtx?.memberships.filter((m) => m.is_active && m.business !== null) ?? [];
+  const hasBusiness = activeMemberships.length > 0;
+  const ownerMemberships = activeMemberships.filter((m) => m.role === "owner");
+  const primaryBusinessId =
+    ownerMemberships.length === 1
+      ? ownerMemberships[0].business_id
+      : activeMemberships.length === 1
+        ? activeMemberships[0].business_id
+        : null;
 
   return (
     <PricingExperience
@@ -66,6 +73,7 @@ async function PricingContent() {
       settings={settings}
       isSignedIn={Boolean(authCtx)}
       hasBusiness={hasBusiness}
+      primaryBusinessId={primaryBusinessId}
     />
   );
 }

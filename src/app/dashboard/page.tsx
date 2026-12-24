@@ -23,6 +23,10 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { requireAuthenticatedPage } from "@/lib/auth/guards";
 import { BUSINESS_STATUS_BADGE } from "@/lib/constants/business";
+import {
+  normalizeBillingInterval,
+  normalizePublicPlanSlug,
+} from "@/lib/subscriptions/ui-helpers";
 
 export const metadata: Metadata = {
   title: "Business Dashboard",
@@ -31,7 +35,12 @@ export const metadata: Metadata = {
 async function DashboardDirectoryContent({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; select?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    select?: string;
+    plan?: string;
+    interval?: string;
+  }>;
 }) {
   const [ctx, params] = await Promise.all([
     requireAuthenticatedPage("/dashboard"),
@@ -41,13 +50,18 @@ async function DashboardDirectoryContent({
   const activeMemberships = ctx.memberships.filter(
     (m) => m.is_active && m.business !== null,
   );
+  const selectedPlan = normalizePublicPlanSlug(params.plan);
+  const selectedInterval = normalizeBillingInterval(params.interval);
+  const billingSuffix = selectedPlan
+    ? `/billing?plan=${selectedPlan}${selectedPlan !== "starter" ? `&interval=${selectedInterval}` : ""}`
+    : "";
 
   if (
     activeMemberships.length === 1 &&
     !params.error &&
     params.select !== "1"
   ) {
-    redirect(`/dashboard/${activeMemberships[0].business_id}`);
+    redirect(`/dashboard/${activeMemberships[0].business_id}${billingSuffix}`);
   }
 
   return (
@@ -139,8 +153,8 @@ async function DashboardDirectoryContent({
                 </CardContent>
                 <CardFooter className="border-t border-border pt-4">
                   <Button variant="outline" className="w-full" asChild>
-                    <Link href={`/dashboard/${biz.id}`}>
-                      Open Dashboard
+                    <Link href={`/dashboard/${biz.id}${billingSuffix}`}>
+                      {selectedPlan ? "Continue to Billing & Plan" : "Open Dashboard"}
                       <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                     </Link>
                   </Button>
@@ -157,7 +171,12 @@ async function DashboardDirectoryContent({
 export default function DashboardIndexPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; select?: string }>;
+  searchParams: Promise<{
+    error?: string;
+    select?: string;
+    plan?: string;
+    interval?: string;
+  }>;
 }) {
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">

@@ -599,3 +599,163 @@ export async function expireBusinessSubscriptionsSafely(
   }
   return typeof data === "number" ? data : 0;
 }
+
+export async function cancelPendingSubscriptionInvoice(
+  adminClient: SupabaseClient<Database>,
+  params: {
+    businessId: string;
+    invoiceId: string;
+    actorId: string;
+    reason?: string;
+  },
+): Promise<{
+  invoiceId: string;
+  invoiceNumber: string;
+  status: "void";
+}> {
+  const { data: invoice, error: invErr } = await adminClient
+    .from("subscription_invoices")
+    .select(
+      "id, invoice_number, business_id, subscription_id, plan_id, status, paid_at, provider_invoice_id, metadata",
+    )
+    .eq("id", params.invoiceId)
+    .eq("business_id", params.businessId)
+    .maybeSingle();
+
+  if (invErr || !invoice) {
+    throw new Error("INVOICE_NOT_FOUND: Subscription invoice not found.");
+  }
+
+  if (invoice.status !== "open" || invoice.paid_at !== null) {
+    throw new Error(
+      "INVOICE_INELIGIBLE: Only unpaid open subscription requests can be cancelled.",
+    );
+  }
+
+  if (invoice.provider_invoice_id) {
+    throw new Error(
+      "INVOICE_INELIGIBLE: This invoice is linked to a gateway invoice and requires support assistance to void.",
+    );
+  }
+
+  const { data: attempts, error: attemptsErr } = await adminClient
+    .from("subscription_payment_attempts")
+    .select("id, status")
+    .eq("invoice_id", invoice.id)
+    .eq("business_id", params.businessId)
+    .in("status", ["initiated", "pending", "captured"])
+    .limit(1);
+
+  if (attemptsErr) {
+    throw new Error(
+      "INVOICE_CHECK_FAILED: Unable to verify payment attempts before cancelling.",
+    );
+  }
+
+  if (attempts && attempts.length > 0) {
+    throw new Error(
+      "INVOICE_HAS_ACTIVE_PAYMENT: A payment attempt is already pending or captured for this invoice. Please contact support.",
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const baseMeta =
+    invoice.metadata &&
+    typeof invoice.metadata === "object" &&
+    !Array.isArray(invoice.metadata)
+      ? (invoice.metadata as Record<string, unknown>)
+      : {};
+
+  const { data: voided, error: voidErr } = await adminClient
+    .from("subscription_invoices")
+    .update({
+      status: "void",
+      metadata: {
+        ...baseMeta,
+        cancelledBy: params.actorId,
+        cancelledAt: nowIso,
+        cancellationReason: params.reason ?? "Cancelled by business owner",
+      } as Database["public"]["Tables"]["subscription_invoices"]["Update"]["metadata"],
+    })
+    .eq("id", invoice.id)
+    .eq("business_id", params.businessId)
+    .eq("status", "open")
+    .is("paid_at", null)
+    .select("id, invoice_number, status")
+    .maybeSingle();
+
+  if (voidErr) {
+    throw new Error(
+      `INVOICE_CANCEL_FAILED: Unable to cancel invoice (${voidErr.message}).`,
+    );
+  }
+
+  if (!voided) {
+    throw new Error(
+      "INVOICE_STATE_CHANGED: Invoice status changed before cancellation could complete.",
+    );
+  }
+
+  const { data: subRow } = await adminClient
+    .from("business_subscriptions")
+    .select("id, plan_id, pending_plan_id, status")
+    .eq("id", invoice.subscription_id)
+    .eq("business_id", params.businessId)
+    .maybeSingle();
+
+  if (subRow && subRow.pending_plan_id === invoice.plan_id) {
+    const { data: remainingOpen } = await adminClient
+      .from("subscription_invoices")
+      .select("id")
+      .eq("business_id", params.businessId)
+      .eq("subscription_id", subRow.id)
+      .eq("status", "open")
+      .limit(1)
+      .maybeSingle();
+
+    if (!remainingOpen) {
+      let nextSubStatus: SubscriptionStatus = subRow.status;
+      if (subRow.status === "incomplete") {
+        const { data: currentPlan } = await adminClient
+          .from("subscription_plans")
+          .select("monthly_price_subunits")
+          .eq("id", subRow.plan_id)
+          .maybeSingle();
+        nextSubStatus =
+          currentPlan && Number(currentPlan.monthly_price_subunits) === 0
+            ? "active"
+            : "expired";
+      }
+
+      await adminClient
+        .from("business_subscriptions")
+        .update({
+          pending_plan_id: null,
+          status: nextSubStatus,
+        })
+        .eq("id", subRow.id)
+        .eq("business_id", params.businessId);
+    }
+  }
+
+  await adminClient.from("audit_logs").insert({
+    business_id: params.businessId,
+    actor_id: params.actorId,
+    action: "subscription.invoice_cancelled",
+    target_type: "subscription_invoice",
+    target_id: voided.id,
+    metadata: {
+      invoiceId: voided.id,
+      invoiceNumber: voided.invoice_number,
+      previousStatus: invoice.status,
+      newStatus: "void",
+      reason: params.reason ?? null,
+    },
+  });
+
+  return {
+    invoiceId: voided.id,
+    invoiceNumber: voided.invoice_number,
+    status: "void",
+  };
+}

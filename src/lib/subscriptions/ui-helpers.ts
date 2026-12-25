@@ -158,12 +158,29 @@ export function resolveSupportDestination(config: {
   return null;
 }
 
-export function formatSubscriptionDate(iso: string | null | undefined): string {
+export function normalizeIanaTimeZone(timeZone?: string | null): string {
+  const trimmed = typeof timeZone === "string" ? timeZone.trim() : "";
+  if (!trimmed) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
+    return trimmed;
+  } catch {
+    return "UTC";
+  }
+}
+
+export function formatSubscriptionDate(
+  iso: string | null | undefined,
+  timeZone?: string | null,
+): string {
   if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
   try {
     return new Intl.DateTimeFormat("en-IN", {
       dateStyle: "medium",
-    }).format(new Date(iso));
+      timeZone: normalizeIanaTimeZone(timeZone),
+    }).format(date);
   } catch {
     return iso;
   }
@@ -253,14 +270,15 @@ export function getScheduledPlanChangeNotice(params: {
   > | null;
   pendingPlanName: string | null | undefined;
   effectivePlanName: string;
+  timeZone?: string | null;
 }): string | null {
-  const { subscription, pendingPlanName, effectivePlanName } = params;
+  const { subscription, pendingPlanName, effectivePlanName, timeZone } = params;
   if (!subscription || !subscription.cancel_at_period_end) {
     return null;
   }
 
   const effectiveDate = subscription.current_period_end
-    ? formatSubscriptionDate(subscription.current_period_end)
+    ? formatSubscriptionDate(subscription.current_period_end, timeZone)
     : null;
 
   if (pendingPlanName) {

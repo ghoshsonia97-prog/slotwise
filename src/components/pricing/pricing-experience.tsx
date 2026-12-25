@@ -13,7 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { formatInrSubunits } from "@/lib/subscriptions/entitlements";
+import { formatInrSubunits } from "@/lib/subscriptions/formatters";
 import { buildPricingPlanHref } from "@/lib/subscriptions/ui-helpers";
 import type {
   PlatformBillingSettingsRecord,

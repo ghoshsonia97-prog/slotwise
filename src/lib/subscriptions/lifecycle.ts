@@ -613,6 +613,49 @@ export async function cancelPendingSubscriptionInvoice(
   invoiceNumber: string;
   status: "void";
 }> {
+  if (typeof adminClient.rpc === "function") {
+    const { data: rpcData, error: rpcErr } = await adminClient.rpc(
+      "cancel_pending_subscription_invoice",
+      {
+        p_business_id: params.businessId,
+        p_invoice_id: params.invoiceId,
+        p_actor_id: params.actorId,
+        p_reason: params.reason ?? null,
+      },
+    );
+
+    if (!rpcErr) {
+      const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      if (!row) {
+        throw new Error(
+          "INVOICE_CANCEL_FAILED: Empty invoice cancellation response.",
+        );
+      }
+      if (row.status_code >= 400 || row.outcome !== "cancelled") {
+        throw new Error(
+          row.message || "INVOICE_CANCEL_FAILED: Unable to cancel invoice.",
+        );
+      }
+      if (!row.invoice_id || !row.invoice_number) {
+        throw new Error(
+          "INVOICE_CANCEL_FAILED: Incomplete invoice cancellation response.",
+        );
+      }
+      return {
+        invoiceId: row.invoice_id,
+        invoiceNumber: row.invoice_number,
+        status: "void",
+      };
+    }
+
+    // Only fall back to legacy PostgREST mutations when the RPC is not yet deployed
+    if (rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
+      throw new Error(
+        `INVOICE_CANCEL_FAILED: Unable to cancel invoice (${rpcErr.message}).`,
+      );
+    }
+  }
+
   const { data: invoice, error: invErr } = await adminClient
     .from("subscription_invoices")
     .select(
@@ -681,6 +724,7 @@ export async function cancelPendingSubscriptionInvoice(
     .eq("business_id", params.businessId)
     .eq("status", "open")
     .is("paid_at", null)
+    .is("provider_invoice_id", null)
     .select("id, invoice_number, status")
     .maybeSingle();
 

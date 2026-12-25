@@ -1798,6 +1798,22 @@ export type Database = {
           reused_invoice: boolean;
         }[];
       };
+      cancel_pending_subscription_invoice: {
+        Args: {
+          p_business_id: string;
+          p_invoice_id: string;
+          p_actor_id: string;
+          p_reason?: string | null;
+        };
+        Returns: {
+          outcome: string;
+          status_code: number;
+          message: string;
+          invoice_id: string | null;
+          invoice_number: string | null;
+          status: SubscriptionInvoiceStatus | null;
+        }[];
+      };
       accept_staff_invite_with_quota: {
         Args: {
           p_token_hash: string;

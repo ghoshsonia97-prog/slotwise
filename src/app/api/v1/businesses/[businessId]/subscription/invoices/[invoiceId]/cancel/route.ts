@@ -75,6 +75,13 @@ export async function POST(
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Unable to cancel subscription invoice.";
+    if (msg.includes("FORBIDDEN")) {
+      return apiError(
+        "FORBIDDEN",
+        "Only the business owner can cancel pending subscription requests.",
+        403,
+      );
+    }
     if (msg.includes("INVOICE_NOT_FOUND")) {
       return apiError("NOT_FOUND", "Subscription invoice not found.", 404);
     }

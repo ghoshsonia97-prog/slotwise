@@ -78,6 +78,7 @@ async function BusinessBillingContent({
         businessId={ctx.business.id}
         businessName={ctx.business.name}
         businessStatus={ctx.business.status}
+        businessTimezone={ctx.business.timezone}
         isOwner={ctx.membership.role === "owner"}
         appOrigin={publicEnv.NEXT_PUBLIC_APP_URL}
         serverNowMs={serverNowMs}

@@ -48,7 +48,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
-import { formatInrSubunits } from "@/lib/subscriptions/entitlements";
+import { formatInrSubunits } from "@/lib/subscriptions/formatters";
 import {
   buildReferralShareUrl,
   canShowTrialCta,
@@ -74,6 +74,7 @@ interface BillingManagerProps {
   businessId: string;
   businessName: string;
   businessStatus?: BusinessStatus;
+  businessTimezone?: string | null;
   isOwner: boolean;
   appOrigin?: string;
   serverNowMs?: number;
@@ -154,6 +155,7 @@ export function BillingManager({
   businessId,
   businessName,
   businessStatus,
+  businessTimezone = "UTC",
   isOwner,
   appOrigin,
   serverNowMs = 0,
@@ -213,6 +215,7 @@ export function BillingManager({
     subscription: sub,
     pendingPlanName: overview.pendingPlan?.name,
     effectivePlanName: overview.effectivePlan.name,
+    timeZone: businessTimezone,
   });
 
   const trialCtaVisible = canShowTrialCta({
@@ -598,7 +601,7 @@ export function BillingManager({
             </div>
             <CardDescription className="mt-1">
               {sub?.status === "trialing" && overview.trialDaysRemaining !== null
-                ? `${overview.trialDaysRemaining} day(s) remaining in your Professional trial (ends ${formatSubscriptionDate(sub.trial_ends_at)}).`
+                ? `${overview.trialDaysRemaining} day(s) remaining in your Professional trial (ends ${formatSubscriptionDate(sub.trial_ends_at, businessTimezone)}).`
                 : openInvoices.length > 0 && overview.pendingPlan && !sub?.cancel_at_period_end
                   ? `Request for ${overview.pendingPlan.name} is pending activation/payment. Your workspace remains on ${overview.effectivePlan.name} until completed.`
                   : sub?.status === "expired"
@@ -682,8 +685,8 @@ export function BillingManager({
             <p className="text-xs text-muted-foreground">Renewal / Trial End</p>
             <p className="mt-1 text-sm font-semibold text-foreground">
               {sub?.status === "trialing"
-                ? formatSubscriptionDate(sub.trial_ends_at)
-                : formatSubscriptionDate(sub?.current_period_end ?? null)}
+                ? formatSubscriptionDate(sub.trial_ends_at, businessTimezone)
+                : formatSubscriptionDate(sub?.current_period_end ?? null, businessTimezone)}
             </p>
           </div>
           <div className="rounded-lg border border-border bg-muted/30 p-3.5">
@@ -769,9 +772,9 @@ export function BillingManager({
                       </span>
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      Requested on {formatSubscriptionDate(inv.issued_at)}
+                      Requested on {formatSubscriptionDate(inv.issued_at, businessTimezone)}
                       {inv.period_start && inv.period_end
-                        ? ` · Period ${formatSubscriptionDate(inv.period_start)} – ${formatSubscriptionDate(inv.period_end)}`
+                        ? ` · Period ${formatSubscriptionDate(inv.period_start, businessTimezone)} – ${formatSubscriptionDate(inv.period_end, businessTimezone)}`
                         : " · Period starts after verified activation"}
                     </p>
                     {!overview.billingEnabled && (
@@ -1060,9 +1063,9 @@ export function BillingManager({
                             </Badge>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            <div>Issued {formatSubscriptionDate(inv.issued_at)}</div>
+                            <div>Issued {formatSubscriptionDate(inv.issued_at, businessTimezone)}</div>
                             {inv.paid_at && (
-                              <div>Paid {formatSubscriptionDate(inv.paid_at)}</div>
+                              <div>Paid {formatSubscriptionDate(inv.paid_at, businessTimezone)}</div>
                             )}
                           </TableCell>
                           <TableCell className="text-right">
@@ -1281,8 +1284,8 @@ export function BillingManager({
                 </span>
                 <span className="font-medium text-foreground">
                   {sub?.status === "trialing"
-                    ? formatSubscriptionDate(sub.trial_ends_at)
-                    : formatSubscriptionDate(sub?.current_period_end)}
+                    ? formatSubscriptionDate(sub.trial_ends_at, businessTimezone)
+                    : formatSubscriptionDate(sub?.current_period_end, businessTimezone)}
                 </span>
               </div>
             </div>
@@ -1291,7 +1294,7 @@ export function BillingManager({
               <p className="font-medium">What happens next</p>
               <p>
                 {hasFuturePaidPeriod
-                  ? `Access to ${overview.effectivePlan.name} features continues until ${formatSubscriptionDate(sub?.current_period_end)}, after which your business automatically switches to the free Starter plan.`
+                  ? `Access to ${overview.effectivePlan.name} features continues until ${formatSubscriptionDate(sub?.current_period_end, businessTimezone)}, after which your business automatically switches to the free Starter plan.`
                   : sub?.status === "trialing"
                     ? "Cancelling ends your Professional free trial immediately and returns your business to the free Starter plan."
                     : "Pending plan requests are cleared and your business switches to the free Starter plan."}

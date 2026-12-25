@@ -22,6 +22,7 @@ import {
   type ActivityDayPoint,
 } from "@/components/dashboard/booking-activity-chart";
 import { EnhancedAnalyticsSection } from "@/components/dashboard/enhanced-analytics-section";
+import { formatSubscriptionDate } from "@/lib/subscriptions/ui-helpers";
 import type {
   BusinessEnhancedAnalytics,
   BusinessSubscriptionOverview,
@@ -247,9 +248,10 @@ export function BusinessOverview({
                 {subscriptionOverview.subscription?.current_period_end && (
                   <>
                     {" · "}Cycle ends{" "}
-                    {new Date(
+                    {formatSubscriptionDate(
                       subscriptionOverview.subscription.current_period_end,
-                    ).toLocaleDateString("en-IN")}
+                      business.timezone,
+                    )}
                   </>
                 )}
               </p>

@@ -1249,3 +1249,221 @@ test("Storefront branding gating preserves saved settings on Starter and enforce
   });
   assert.equal(badTagline.success, false);
 });
+
+test("Deterministic subscription date formatting prevents UTC vs IST hydration mismatch", () => {
+  const uiHelpers = loadTsModule("src/lib/subscriptions/ui-helpers.ts");
+
+  // 2026-12-24T20:03:49Z is 24 Dec 2026 in UTC and 25 Dec 2026 in Asia/Kolkata (+05:30).
+  const boundaryIso = "2026-12-24T20:03:49.000Z";
+  assert.equal(uiHelpers.normalizeIanaTimeZone(undefined), "UTC");
+  assert.equal(uiHelpers.normalizeIanaTimeZone(""), "UTC");
+  assert.equal(uiHelpers.normalizeIanaTimeZone("Invalid/Zone"), "UTC");
+  assert.equal(uiHelpers.normalizeIanaTimeZone("Asia/Kolkata"), "Asia/Kolkata");
+
+  assert.equal(uiHelpers.formatSubscriptionDate(boundaryIso), "24 Dec 2026");
+  assert.equal(uiHelpers.formatSubscriptionDate(boundaryIso, "UTC"), "24 Dec 2026");
+  assert.equal(uiHelpers.formatSubscriptionDate(boundaryIso, "Invalid/Zone"), "24 Dec 2026");
+  assert.equal(uiHelpers.formatSubscriptionDate(boundaryIso, "Asia/Kolkata"), "25 Dec 2026");
+  assert.equal(uiHelpers.formatSubscriptionDate(null, "Asia/Kolkata"), "—");
+  assert.equal(uiHelpers.formatSubscriptionDate("not-a-date", "Asia/Kolkata"), "not-a-date");
+
+  const noticeUtc = uiHelpers.getScheduledPlanChangeNotice({
+    subscription: {
+      cancel_at_period_end: true,
+      current_period_end: boundaryIso,
+      status: "active",
+    },
+    pendingPlanName: "Starter",
+    effectivePlanName: "Professional",
+    timeZone: "UTC",
+  });
+  const noticeIst = uiHelpers.getScheduledPlanChangeNotice({
+    subscription: {
+      cancel_at_period_end: true,
+      current_period_end: boundaryIso,
+      status: "active",
+    },
+    pendingPlanName: "Starter",
+    effectivePlanName: "Professional",
+    timeZone: "Asia/Kolkata",
+  });
+  assert.match(noticeUtc ?? "", /24 Dec 2026/);
+  assert.match(noticeIst ?? "", /25 Dec 2026/);
+
+  const overviewSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/dashboard/business-overview.tsx"),
+    "utf8",
+  );
+  const adminTabSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/admin/admin-saas-tab.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(overviewSrc, /\.toLocaleDateString\(/);
+  assert.doesNotMatch(adminTabSrc, /\.toLocaleDateString\(/);
+});
+
+test("Atomic invoice cancellation RPC migration and lifecycle integration enforce strict security and lock order", async () => {
+  const lifecycle = loadTsModule("src/lib/subscriptions/lifecycle.ts");
+  const migrationPath = path.join(
+    ROOT,
+    "supabase/migrations/20261225190000_atomic_invoice_cancellation_rpc.sql",
+  );
+  const migrationSql = fs.readFileSync(migrationPath, "utf8");
+  const allMigrations = fs
+    .readdirSync(path.join(ROOT, "supabase/migrations"))
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+
+  assert.equal(
+    allMigrations.at(-1),
+    "20261225190000_atomic_invoice_cancellation_rpc.sql",
+  );
+
+  assert.match(migrationSql, /create or replace function public\.cancel_pending_subscription_invoice\(/i);
+  assert.match(migrationSql, /security invoker/i);
+  assert.match(migrationSql, /set search_path = ''/i);
+  assert.match(migrationSql, /from public, anon, authenticated;/i);
+  assert.match(migrationSql, /to service_role;/i);
+  assert.match(migrationSql, /v_business\.owner_id <> p_actor_id/i);
+  assert.match(migrationSql, /nullif\(trim\(coalesce\(v_invoice\.provider_invoice_id, ''\)\), ''\) is not null/i);
+  assert.match(migrationSql, /spa\.status in \('initiated', 'pending', 'captured'\)/i);
+
+  // Verify deadlock-free lock order: business_subscriptions FOR UPDATE before subscription_invoices FOR UPDATE
+  const subLockIdx = migrationSql.search(/from public\.business_subscriptions bs[\s\S]*?for update;/i);
+  const invLockIdx = migrationSql.search(/from public\.subscription_invoices si[\s\S]*?for update;/i);
+  assert.ok(subLockIdx > 0 && invLockIdx > subLockIdx);
+
+  // Lifecycle uses RPC when deployed and fails closed on non-missing errors without falling back
+  let fallbackTouched = false;
+  const rpcCalls = [];
+  const rpcSuccessAdmin = {
+    async rpc(fnName, args) {
+      rpcCalls.push({ fnName, args });
+      return {
+        data: [
+          {
+            outcome: "cancelled",
+            status_code: 200,
+            message: "Pending subscription invoice cancelled.",
+            invoice_id: "inv-rpc-1",
+            invoice_number: "SW-20261225-RPC001",
+            status: "void",
+          },
+        ],
+        error: null,
+      };
+    },
+    from() {
+      fallbackTouched = true;
+      throw new Error("Should not hit table queries when RPC is available");
+    },
+  };
+
+  const ok = await lifecycle.cancelPendingSubscriptionInvoice(rpcSuccessAdmin, {
+    businessId: "biz-1",
+    invoiceId: "inv-rpc-1",
+    actorId: "own-1",
+    reason: "Duplicate request",
+  });
+  assert.equal(ok.invoiceNumber, "SW-20261225-RPC001");
+  assert.equal(ok.status, "void");
+  assert.equal(fallbackTouched, false);
+  assert.equal(rpcCalls[0].fnName, "cancel_pending_subscription_invoice");
+
+  const rpcForbiddenAdmin = {
+    async rpc() {
+      return {
+        data: [
+          {
+            outcome: "forbidden",
+            status_code: 403,
+            message: "FORBIDDEN: Only the business owner can cancel pending subscription requests.",
+            invoice_id: null,
+            invoice_number: null,
+            status: null,
+          },
+        ],
+        error: null,
+      };
+    },
+    from() {
+      fallbackTouched = true;
+      throw new Error("Unexpected fallback");
+    },
+  };
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(rpcForbiddenAdmin, {
+        businessId: "biz-1",
+        invoiceId: "inv-rpc-1",
+        actorId: "staff-2",
+      }),
+    /FORBIDDEN/,
+  );
+
+  const rpcDbErrorAdmin = {
+    async rpc() {
+      return {
+        data: null,
+        error: { code: "40P01", message: "deadlock detected" },
+      };
+    },
+    from() {
+      fallbackTouched = true;
+      throw new Error("Unexpected fallback on non-missing RPC error");
+    },
+  };
+  await assert.rejects(
+    () =>
+      lifecycle.cancelPendingSubscriptionInvoice(rpcDbErrorAdmin, {
+        businessId: "biz-1",
+        invoiceId: "inv-rpc-1",
+        actorId: "own-1",
+      }),
+    /INVOICE_CANCEL_FAILED/,
+  );
+  assert.equal(fallbackTouched, false);
+
+  const cancelRouteSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/api/v1/businesses/[businessId]/subscription/invoices/[invoiceId]/cancel/route.ts"),
+    "utf8",
+  );
+  assert.match(cancelRouteSrc, /msg\.includes\("FORBIDDEN"\)[\s\S]*403/);
+});
+
+test("Client components do not transitively import server-only subscription or env modules", () => {
+  const formatters = loadTsModule("src/lib/subscriptions/formatters.ts");
+  assert.equal(formatters.formatInrSubunits(99900, "INR"), "₹999");
+
+  const componentFiles = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+        componentFiles.push(full);
+      }
+    }
+  }
+  walk(path.join(ROOT, "src/components"));
+  assert.ok(componentFiles.length > 0);
+
+  const forbiddenImportPattern =
+    /from\s+["']@\/(?:lib\/subscriptions\/(?:entitlements|lifecycle|referrals)|schemas\/server-env)["']/;
+  for (const file of componentFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      src,
+      forbiddenImportPattern,
+      `Forbidden server-module import in ${path.relative(ROOT, file)}`,
+    );
+  }
+
+  const formattersSrc = fs.readFileSync(
+    path.join(ROOT, "src/lib/subscriptions/formatters.ts"),
+    "utf8",
+  );
+  assert.doesNotMatch(formattersSrc, /^\s*import\s/m);
+  assert.doesNotMatch(formattersSrc, forbiddenImportPattern);
+});

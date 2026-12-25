@@ -49,7 +49,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
-import { formatInrSubunits } from "@/lib/subscriptions/entitlements";
+import { formatInrSubunits } from "@/lib/subscriptions/formatters";
+import { formatSubscriptionDate } from "@/lib/subscriptions/ui-helpers";
 import type {
   AdminSaasOverviewMetrics,
   SubscriptionPlanRecord,
@@ -677,11 +678,9 @@ export function AdminSaasTab() {
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {item.status === "trialing" && item.trial_ends_at
-                          ? new Date(item.trial_ends_at).toLocaleDateString("en-IN")
+                          ? formatSubscriptionDate(item.trial_ends_at)
                           : item.current_period_end
-                            ? new Date(item.current_period_end).toLocaleDateString(
-                                "en-IN",
-                              )
+                            ? formatSubscriptionDate(item.current_period_end)
                             : "—"}
                       </TableCell>
                       <TableCell className="text-right">

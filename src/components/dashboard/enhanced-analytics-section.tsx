@@ -29,7 +29,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
-import { formatInrSubunits } from "@/lib/subscriptions/entitlements";
+import { formatInrSubunits } from "@/lib/subscriptions/formatters";
 import type { BusinessEnhancedAnalytics } from "@/lib/subscriptions/types";
 
 interface EnhancedAnalyticsSectionProps {

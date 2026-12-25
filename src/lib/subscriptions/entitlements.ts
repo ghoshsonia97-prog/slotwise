@@ -275,19 +275,7 @@ export function hasAnalyticsTierAccess(
   return order[entitlements.analytics_tier] >= order[requiredTier];
 }
 
-export function formatInrSubunits(
-  amountSubunits: number,
-  currency: string = "INR",
-): string {
-  const major = amountSubunits / 100;
-  if (currency.toUpperCase() === "INR") {
-    return `₹${major.toLocaleString("en-IN", {
-      minimumFractionDigits: major % 1 === 0 ? 0 : 2,
-      maximumFractionDigits: 2,
-    })}`;
-  }
-  return `${major.toFixed(2)} ${currency.toUpperCase()}`;
-}
+export { formatInrSubunits } from "@/lib/subscriptions/formatters";
 
 export async function loadBusinessSubscriptionOverview(
   adminClient: SupabaseClient<Database>,

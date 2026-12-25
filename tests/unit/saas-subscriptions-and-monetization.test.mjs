@@ -1314,9 +1314,13 @@ test("Atomic invoice cancellation RPC migration and lifecycle integration enforc
     .filter((name) => name.endsWith(".sql"))
     .sort();
 
-  assert.equal(
-    allMigrations.at(-1),
-    "20261225192758_atomic_invoice_cancellation_rpc.sql",
+  assert.ok(
+    allMigrations.includes("20261225192758_atomic_invoice_cancellation_rpc.sql"),
+  );
+  assert.ok(
+    allMigrations.indexOf("20261224190752_saas_security_and_lifecycle_hardening.sql") <
+      allMigrations.indexOf("20261225192758_atomic_invoice_cancellation_rpc.sql"),
+    "Atomic invoice cancellation RPC migration must sort strictly after SaaS hardening",
   );
 
   assert.match(migrationSql, /create or replace function public\.cancel_pending_subscription_invoice\(/i);

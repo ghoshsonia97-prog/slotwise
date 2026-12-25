@@ -8,25 +8,26 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isRazorpayPaymentsEnabled } from "@/schemas/server-env";
 
 export async function GET() {
-  const { supabase, errorResponse } = await requireApiPlatformAdmin();
-  if (errorResponse || !supabase) {
+  const { user, errorResponse } = await requireApiPlatformAdmin();
+  if (errorResponse || !user) {
     return errorResponse!;
   }
 
   const paymentsEnabled = isRazorpayPaymentsEnabled();
-  const bridge = asPaymentAdminBridge(supabase);
+  // Use the server-only admin bridge strictly after platform-admin authorization
+  // succeeds so payment_orders.failure_reason remains ungranted to authenticated users.
   const adminBridge = asPaymentAdminBridge(createSupabaseAdminClient());
 
   const [accountsRes, attentionOrdersRes, refundAttemptsRes, webhookEventsRes] =
     await Promise.all([
-      bridge
+      adminBridge
         .from("business_payment_accounts")
         .select(
           "id, business_id, provider, connection_status, razorpay_account_id, supported_currencies, is_live_mode, connected_at, revoked_at, last_error, updated_at",
         )
         .order("updated_at", { ascending: false })
         .limit(100),
-      bridge
+      adminBridge
         .from("payment_orders")
         .select(
           "id, business_id, appointment_id, provider_order_id, provider_payment_id, expected_amount_subunits, captured_amount_subunits, currency, status, refund_status, refund_amount_subunits, failure_reason, created_at",
@@ -36,7 +37,7 @@ export async function GET() {
         )
         .order("created_at", { ascending: false })
         .limit(100),
-      bridge
+      adminBridge
         .from("payment_refund_attempts")
         .select(
           "id, business_id, payment_order_id, appointment_id, attempt_number, provider_refund_id, intended_amount_subunits, currency, provider_refund_amount_subunits, provider_status, status, reason, requested_at, processed_at",

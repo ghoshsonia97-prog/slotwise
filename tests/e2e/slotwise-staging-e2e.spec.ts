@@ -1606,7 +1606,35 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
     await expect(page.getByText(/Welcome to Greenleaf Clinic/i)).toBeVisible();
 
     // Admin views /admin Payments tab with Refund Attempts & Webhook Events
+    // and non-admin/unauthenticated/cross-tenant callers remain rejected (401/403)
+    const anonCtx = await page.context().browser()!.newContext();
+    const anonAdminPayRes = await anonCtx.request.get(
+      `${BASE_URL}/api/v1/admin/payments`,
+    );
+    expect(anonAdminPayRes.status()).toBe(401);
+    const anonReschedRes = await anonCtx.request.post(
+      `${BASE_URL}/api/v1/businesses/${BIZ_ID}/appointments/${APT_PAID_ID}/reschedule`,
+      { data: { startAt: `${tomorrowIsoDate()}T05:00:00.000Z` } },
+    );
+    expect(anonReschedRes.status()).toBe(401);
+    await anonCtx.close();
+
+    const nonAdminPayRes = await page.request.get(
+      `${BASE_URL}/api/v1/admin/payments`,
+    );
+    expect(nonAdminPayRes.status()).toBe(403);
+
+    const crossTenantReschedRes = await page.request.post(
+      `${BASE_URL}/api/v1/businesses/${OTHER_BIZ_ID}/appointments/${APT_PAID_ID}/reschedule`,
+      { data: { startAt: `${tomorrowIsoDate()}T05:00:00.000Z` } },
+    );
+    expect(crossTenantReschedRes.status()).toBe(403);
+
     await setAuthCookie(context, "token-admin", "admin@slotwise.example", ADMIN_USER_ID);
+    const adminPayRes = await page.request.get(
+      `${BASE_URL}/api/v1/admin/payments`,
+    );
+    expect(adminPayRes.status()).toBe(200);
     await page.goto(`${BASE_URL}/admin`);
     await page.getByRole("tab", { name: /Payments/i }).click();
     await expect(page.getByText("evt_e2e_1")).toBeVisible();

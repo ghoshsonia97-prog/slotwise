@@ -175,8 +175,12 @@ export async function verifyAndConfirmCheckoutPayment(
     throw new Error("PAYMENT_ORDER_NOT_FOUND: Matching payment order not found.");
   }
 
+  if (!order.provider_order_id) {
+    throw new Error("PAYMENT_ORDER_NOT_FOUND: Matching provider order missing.");
+  }
+
   const signatureValid = verifyRazorpayCheckoutSignature(
-    input.razorpayOrderId,
+    order.provider_order_id,
     input.razorpayPaymentId,
     input.razorpaySignature,
     cfg.clientSecret,

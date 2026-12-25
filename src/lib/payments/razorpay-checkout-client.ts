@@ -105,6 +105,27 @@ export function isPaymentHoldReusable(
   return Number.isFinite(expiresMs) && expiresMs > nowMs + 15_000;
 }
 
+export function getCheckoutHoldRemainingMs(
+  paymentExpiresAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!paymentExpiresAt) return null;
+  const expiresMs = new Date(paymentExpiresAt).getTime();
+  if (!Number.isFinite(expiresMs)) return null;
+  return Math.max(0, expiresMs - nowMs);
+}
+
+export function formatHoldCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+}
+
+export function buildCheckoutDraftStorageKey(businessId: string): string {
+  return `slotwise:checkout-hold:${businessId}`;
+}
+
 let pendingScriptLoad: Promise<RazorpayConstructor> | null = null;
 
 export function loadRazorpayCheckoutScript(

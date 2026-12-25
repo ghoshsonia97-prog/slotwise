@@ -769,3 +769,380 @@ test("canonical payment migrations are incorporated in supabase/migrations/ and 
   );
   assert.equal(/RAZORPAY_/i.test(publicEnvSrc), false);
 });
+
+test("OAuth token refresh recovers on concurrent worker rotation and marks error on 400/401 revocation", async () => {
+  const prev = { ...process.env };
+  const keyHex = crypto.randomBytes(32).toString("hex");
+  process.env.SUPABASE_SECRET_KEY = "sb_secret_test";
+  process.env.RAZORPAY_PAYMENTS_ENABLED = "true";
+  process.env.RAZORPAY_PARTNER_CLIENT_ID = "client_id_test";
+  process.env.RAZORPAY_PARTNER_CLIENT_SECRET = "client_secret_test";
+  process.env.RAZORPAY_OAUTH_REDIRECT_URI = "https://slotwise-staging.vercel.app/api/v1/payments/oauth/callback";
+  process.env.RAZORPAY_OAUTH_STATE_SECRET = "state_secret_at_least_16_chars";
+  process.env.RAZORPAY_WEBHOOK_SECRET = "whsec_unit_test";
+  process.env.RAZORPAY_TOKEN_ENCRYPTION_KEY = keyHex;
+
+  try {
+    const payCrypto = loadTsModule("src/lib/payments/crypto.ts");
+    const oauthSvc = loadTsModule("src/lib/payments/oauth-service.ts");
+
+    const staleAccess = payCrypto.encryptSecretToken("stale_access", keyHex, "biz-1");
+    const staleRefresh = payCrypto.encryptSecretToken("stale_refresh", keyHex, "biz-1");
+    const freshAccess = payCrypto.encryptSecretToken("fresh_rotated_access", keyHex, "biz-1");
+
+    // Scenario 1: Concurrent worker already refreshed token before our 400 invalid_grant
+    let reads = 0;
+    const concurrentAdmin = {
+      from() {
+        return {
+          select() { return this; },
+          eq() { return this; },
+          async maybeSingle() {
+            reads += 1;
+            if (reads === 1) {
+              return {
+                data: {
+                  id: "pa-1",
+                  business_id: "biz-1",
+                  connection_status: "connected",
+                  public_token: "rzp_test_oauth_old",
+                  access_token_encrypted: staleAccess,
+                  refresh_token_encrypted: staleRefresh,
+                  token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+                },
+                error: null,
+              };
+            }
+            return {
+              data: {
+                id: "pa-1",
+                business_id: "biz-1",
+                connection_status: "connected",
+                public_token: "rzp_test_oauth_new",
+                access_token_encrypted: freshAccess,
+                refresh_token_encrypted: staleRefresh,
+                token_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+              },
+              error: null,
+            };
+          },
+          update() { return { eq: async () => ({ data: null, error: null }) }; },
+        };
+      },
+    };
+    const concurrentFetch = async () =>
+      new Response(JSON.stringify({ error: { description: "invalid_grant", code: "BAD_REQUEST_ERROR" } }), { status: 400 });
+
+    const recovered = await oauthSvc.getValidMerchantCredentials(
+      { businessId: "biz-1" },
+      concurrentAdmin,
+      concurrentFetch,
+    );
+    assert.equal(recovered.accessToken, "fresh_rotated_access");
+    assert.equal(recovered.publicToken, "rzp_test_oauth_new");
+
+    // Scenario 2: Permanent 401/400 revocation without newer DB token marks connection_status = "error"
+    let errorMarked = null;
+    const revokedAdmin = {
+      from() {
+        return {
+          select() { return this; },
+          eq() { return this; },
+          async maybeSingle() {
+            return {
+              data: {
+                id: "pa-1",
+                business_id: "biz-1",
+                connection_status: "connected",
+                public_token: "rzp_test_oauth_old",
+                access_token_encrypted: staleAccess,
+                refresh_token_encrypted: staleRefresh,
+                token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+              },
+              error: null,
+            };
+          },
+          update(vals) {
+            errorMarked = vals;
+            return { eq: async () => ({ data: null, error: null }) };
+          },
+        };
+      },
+    };
+
+    await assert.rejects(
+      () =>
+        oauthSvc.getValidMerchantCredentials(
+          { businessId: "biz-1" },
+          revokedAdmin,
+          concurrentFetch,
+        ),
+      /PAYMENT_TOKEN_EXPIRED/,
+    );
+    assert.equal(errorMarked?.connection_status, "error");
+    assert.match(errorMarked?.last_error ?? "", /invalid_grant/);
+  } finally {
+    process.env = prev;
+  }
+});
+
+test("Checkout hold helpers, duplicate/expired sessions, webhooks, refunds, and access isolation pass", async () => {
+  const prev = { ...process.env };
+  const keyHex = crypto.randomBytes(32).toString("hex");
+  process.env.SUPABASE_SECRET_KEY = "sb_secret_test";
+  process.env.RAZORPAY_PAYMENTS_ENABLED = "true";
+  process.env.RAZORPAY_PARTNER_CLIENT_ID = "client_id_test";
+  process.env.RAZORPAY_PARTNER_CLIENT_SECRET = "client_secret_test";
+  process.env.RAZORPAY_OAUTH_REDIRECT_URI = "https://slotwise-staging.vercel.app/api/v1/payments/oauth/callback";
+  process.env.RAZORPAY_OAUTH_STATE_SECRET = "state_secret_at_least_16_chars";
+  process.env.RAZORPAY_WEBHOOK_SECRET = "whsec_unit_test";
+  process.env.RAZORPAY_TOKEN_ENCRYPTION_KEY = keyHex;
+
+  try {
+    const clientHelpers = loadTsModule("src/lib/payments/razorpay-checkout-client.ts");
+    const checkoutSvc = loadTsModule("src/lib/payments/checkout-service.ts");
+    const webhookSvc = loadTsModule("src/lib/payments/webhook-service.ts");
+    const payCrypto = loadTsModule("src/lib/payments/crypto.ts");
+    const encAccess = payCrypto.encryptSecretToken("rzp_access_tok", keyHex, "biz-1");
+
+    const nowMs = 1_700_000_000_000;
+    assert.equal(
+      clientHelpers.getCheckoutHoldRemainingMs(new Date(nowMs + 125_000).toISOString(), nowMs),
+      125_000,
+    );
+    assert.equal(
+      clientHelpers.getCheckoutHoldRemainingMs(new Date(nowMs - 5_000).toISOString(), nowMs),
+      0,
+    );
+    assert.equal(clientHelpers.formatHoldCountdown(125_000), "2:05");
+    assert.equal(clientHelpers.formatHoldCountdown(0), "0:00");
+    assert.equal(
+      clientHelpers.buildCheckoutDraftStorageKey("biz-1"),
+      "slotwise:checkout-hold:biz-1",
+    );
+
+    // Duplicate checkout request reuses existing Razorpay order without calling POST /orders again
+    let postOrdersCalls = 0;
+    const reuseAdmin = {
+      from() {
+        return {
+          select() { return this; },
+          eq() { return this; },
+          async maybeSingle() {
+            return {
+              data: {
+                id: "pa-1",
+                business_id: "biz-1",
+                connection_status: "connected",
+                public_token: "rzp_test_oauth_pub",
+                access_token_encrypted: encAccess,
+                token_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+              },
+              error: null,
+            };
+          },
+        };
+      },
+      async rpc(fn) {
+        if (fn === "reserve_appointment_for_payment") {
+          return {
+            data: [
+              {
+                reservation_outcome: "reused_order",
+                appointment_id: "apt-reuse",
+                payment_order_id: "po-reuse",
+                payment_account_id: "pa-1",
+                provider_order_id: "order_reused_1",
+                order_status: "created",
+                booking_code: "SW-REUSE1",
+                expected_amount_subunits: 50000,
+                currency: "INR",
+                payment_expires_at: new Date(Date.now() + 500_000).toISOString(),
+              },
+            ],
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    };
+    const reusedRes = await checkoutSvc.createOrResumePaymentCheckout(
+      {
+        businessId: "11111111-1111-4111-8111-111111111111",
+        serviceId: "22222222-2222-4222-8222-222222222222",
+        staffId: null,
+        startAt: new Date(Date.now() + 86400_000).toISOString(),
+        customerName: "Test Customer",
+        customerEmail: "cust@slotwise.invalid",
+        customerPhone: "+15550001111",
+        notes: null,
+        idempotencyKey: "idem_reuse_1",
+      },
+      {
+        customerId: null,
+        adminClient: reuseAdmin,
+        fetchImpl: async () => {
+          postOrdersCalls += 1;
+          return new Response("{}", { status: 500 });
+        },
+      },
+    );
+    assert.equal(reusedRes.outcome, "checkout_ready");
+    assert.equal(reusedRes.providerOrderId, "order_reused_1");
+    assert.equal(postOrdersCalls, 0);
+
+    // Webhook refund.failed & payment.failed & failed event retry marking
+    const completedStatuses = [];
+    const seen = new Map();
+    const webhookAdmin = {
+      from() {
+        return {
+          select() { return this; },
+          eq() { return this; },
+          async maybeSingle() {
+            return { data: { id: "po-1", business_id: "biz-1", status: "created" }, error: null };
+          },
+          update() { return { eq: async () => ({ data: null, error: null }) }; },
+          async insert() { return { data: null, error: null }; },
+        };
+      },
+      async rpc(fn, args) {
+        if (fn === "begin_payment_webhook_event") {
+          const existing = seen.get(args.p_event_id);
+          if (existing && existing.status === "failed") {
+            existing.status = "processing";
+            return { data: [{ should_process: true, webhook_event_id: existing.id, current_status: "processing", reason: "claimed" }], error: null };
+          }
+          if (existing) {
+            return { data: null, error: { code: "23505", message: "WEBHOOK_DIGEST_MISMATCH" } };
+          }
+          const rec = { id: `we-${seen.size + 1}`, status: "processing" };
+          seen.set(args.p_event_id, rec);
+          return { data: [{ should_process: true, webhook_event_id: rec.id, current_status: "processing", reason: "claimed" }], error: null };
+        }
+        if (fn === "complete_payment_webhook_event") {
+          for (const rec of seen.values()) {
+            if (rec.id === args.p_webhook_event_id) rec.status = args.p_status;
+          }
+          completedStatuses.push(args.p_status);
+          return { data: null, error: null };
+        }
+        if (fn === "record_payment_refund_outcome") {
+          if (args.p_provider_refund_id === "rfnd_missing") {
+            return { data: null, error: { code: "P0002", message: "REFUND_ATTEMPT_NOT_FOUND" } };
+          }
+          if (args.p_provider_status === "processed" && args.p_provider_refund_id === "rfnd_transient_err") {
+            return { data: null, error: { code: "57P03", message: "transient db error" } };
+          }
+          return { data: [{ business_id: "biz-1", appointment_id: "apt-1" }], error: null };
+        }
+        return { data: null, error: null };
+      },
+    };
+
+    const failPayBody = JSON.stringify({
+      event: "payment.failed",
+      payload: { payment: { entity: { id: "pay_f1", order_id: "order_1", error_description: "Insufficient funds" } } },
+    });
+    const failPaySig = crypto.createHmac("sha256", "whsec_unit_test").update(failPayBody, "utf8").digest("hex");
+    const failPayRes = await webhookSvc.processRazorpayWebhook({
+      rawBody: failPayBody,
+      signatureHeader: failPaySig,
+      eventIdHeader: "evt_fail_1",
+      adminClient: webhookAdmin,
+    });
+    assert.equal(failPayRes.httpStatus, 200);
+    assert.equal(failPayRes.outcome, "processed");
+
+    // Unknown refund webhook (out-of-order/orphan) resolves safely to ignored
+    const orphanRefundBody = JSON.stringify({
+      event: "refund.failed",
+      payload: { refund: { entity: { id: "rfnd_missing", payment_id: "pay_1", amount: 10000, currency: "INR", status: "failed" } } },
+    });
+    const orphanSig = crypto.createHmac("sha256", "whsec_unit_test").update(orphanRefundBody, "utf8").digest("hex");
+    const orphanRes = await webhookSvc.processRazorpayWebhook({
+      rawBody: orphanRefundBody,
+      signatureHeader: orphanSig,
+      eventIdHeader: "evt_rfnd_missing",
+      adminClient: webhookAdmin,
+    });
+    assert.equal(orphanRes.outcome, "ignored");
+
+    // Transient error marks webhook failed and allows subsequent retry to succeed
+    const retryBody = JSON.stringify({
+      event: "refund.processed",
+      payload: { refund: { entity: { id: "rfnd_transient_err", payment_id: "pay_1", amount: 10000, currency: "INR", status: "processed" } } },
+    });
+    const retrySig = crypto.createHmac("sha256", "whsec_unit_test").update(retryBody, "utf8").digest("hex");
+    await assert.rejects(
+      () =>
+        webhookSvc.processRazorpayWebhook({
+          rawBody: retryBody,
+          signatureHeader: retrySig,
+          eventIdHeader: "evt_retry_1",
+          adminClient: webhookAdmin,
+        }),
+      /transient db error/,
+    );
+    assert.equal(completedStatuses.includes("failed"), true);
+
+    // Check widget & authorization route guards
+    const widgetSrc = fs.readFileSync(path.join(ROOT, "src/components/storefront/booking-widget.tsx"), "utf8");
+    assert.match(widgetSrc, /Verify Completed Payment/);
+    assert.match(widgetSrc, /session_expired/);
+    assert.match(widgetSrc, /buildCheckoutDraftStorageKey/);
+
+    const refundRouteSrc = fs.readFileSync(
+      path.join(ROOT, "src/app/api/v1/businesses/[businessId]/payments/[paymentOrderId]/refund/route.ts"),
+      "utf8",
+    );
+    assert.match(
+      refundRouteSrc,
+      /requireApiBusinessAccess\(\s*businessId,\s*\{\s*requireOwner:\s*true,\s*requireActiveBusiness:\s*true\s*\}/,
+    );
+
+    const adminPayRouteSrc = fs.readFileSync(
+      path.join(ROOT, "src/app/api/v1/admin/payments/route.ts"),
+      "utf8",
+    );
+    assert.match(adminPayRouteSrc, /requireApiPlatformAdmin\(\)/);
+  } finally {
+    process.env = prev;
+  }
+});
+
+test("Draft policy pages, footer navigation links, and Technology Partner onboarding docs exist with [TO BE CONFIRMED] guards", () => {
+  const policyPages = [
+    "src/app/about/page.tsx",
+    "src/app/contact/page.tsx",
+    "src/app/privacy/page.tsx",
+    "src/app/terms/page.tsx",
+    "src/app/cancellation-policy/page.tsx",
+    "src/app/refund-policy/page.tsx",
+  ];
+  for (const rel of policyPages) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.match(src, /PolicyPageShell/);
+    assert.match(src, /\[TO BE CONFIRMED/);
+    assert.doesNotMatch(src, /sb_secret_|rzp_live_|SUPABASE_SECRET_KEY/);
+  }
+
+  const footerSrc = fs.readFileSync(path.join(ROOT, "src/components/layout/site-footer.tsx"), "utf8");
+  for (const href of ["/about", "/contact", "/privacy", "/terms", "/cancellation-policy", "/refund-policy", "/pricing"]) {
+    assert.match(footerSrc, new RegExp(href));
+  }
+
+  const onboardingDoc = fs.readFileSync(
+    path.join(ROOT, "docs/razorpay-technology-partner-onboarding.md"),
+    "utf8",
+  );
+  assert.match(onboardingDoc, /Technology Partner/);
+  assert.match(onboardingDoc, /\[TO BE CONFIRMED/);
+
+  const deployPlanDoc = fs.readFileSync(
+    path.join(ROOT, "docs/production-payment-deployment-plan.md"),
+    "utf8",
+  );
+  assert.match(deployPlanDoc, /20261223212849_payment_enums\.sql/);
+  assert.match(deployPlanDoc, /20261223213215_razorpay_payments\.sql/);
+});

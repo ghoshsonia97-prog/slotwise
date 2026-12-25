@@ -350,7 +350,11 @@ export function PricingExperience({
                 Transparent Billing &amp; Data Protection Guarantee
               </h3>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                One {settings.default_trial_days}-day trial per owner account. No surprise auto-charges while online subscription checkout is in staged rollout, and your appointments are never removed on expiration.
+                One {settings.default_trial_days}-day trial per owner account.
+                Provisional staging tier pricing is{" "}
+                <span className="font-mono">[TO BE CONFIRMED]</span> prior to
+                commercial launch; online subscription checkout remains disabled
+                in staging and appointments are never removed on expiration.
               </p>
             </div>
           </div>

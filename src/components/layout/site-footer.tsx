@@ -5,7 +5,7 @@ export function SiteFooter() {
   return (
     <footer className="border-t border-border bg-card">
       <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-        <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-5">
           <div className="space-y-2.5 sm:col-span-2 lg:col-span-2">
             <Link
               href="/"
@@ -69,6 +69,47 @@ export function SiteFooter() {
               <li>
                 <Link href="/api/health" className="hover:text-foreground">
                   System Health
+                </Link>
+              </li>
+            </ul>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
+              Policies (Draft)
+            </p>
+            <ul className="space-y-1.5 text-xs text-muted-foreground">
+              <li>
+                <Link href="/about" className="hover:text-foreground">
+                  About Slotwise
+                </Link>
+              </li>
+              <li>
+                <Link href="/contact" className="hover:text-foreground">
+                  Contact &amp; Support
+                </Link>
+              </li>
+              <li>
+                <Link href="/privacy" className="hover:text-foreground">
+                  Privacy Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/terms" className="hover:text-foreground">
+                  Terms &amp; Conditions
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/cancellation-policy"
+                  className="hover:text-foreground"
+                >
+                  Cancellation Policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/refund-policy" className="hover:text-foreground">
+                  Refund Policy
                 </Link>
               </li>
             </ul>

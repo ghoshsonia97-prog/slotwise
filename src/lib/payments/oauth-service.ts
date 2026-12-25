@@ -7,6 +7,7 @@ import {
 import {
   buildPartnerAuthorizeUrl,
   exchangeOAuthCode,
+  RazorpayApiError,
   refreshOAuthToken,
   revokeOAuthToken,
 } from "@/lib/payments/razorpay-partner";
@@ -232,14 +233,77 @@ export async function getValidMerchantCredentials(
     cfg.tokenEncryptionKey,
     row.business_id,
   );
-  const refreshed = await refreshOAuthToken(
-    {
-      clientId: cfg.clientId,
-      clientSecret: cfg.clientSecret,
-      refreshToken: refreshPlain,
-    },
-    fetchImpl,
-  );
+
+  let refreshed;
+  try {
+    refreshed = await refreshOAuthToken(
+      {
+        clientId: cfg.clientId,
+        clientSecret: cfg.clientSecret,
+        refreshToken: refreshPlain,
+      },
+      fetchImpl,
+    );
+  } catch (refreshErr) {
+    // Re-read once in case a concurrent worker already rotated and saved newer tokens.
+    const { data: latestRaw } = await adminClient
+      .from("business_payment_accounts")
+      .select("*")
+      .eq("id", row.id)
+      .eq("connection_status", "connected")
+      .maybeSingle();
+    const latest = latestRaw as BusinessPaymentAccountRow | null;
+    if (
+      latest?.access_token_encrypted &&
+      latest.public_token &&
+      latest.access_token_encrypted !== row.access_token_encrypted
+    ) {
+      const latestExp = latest.token_expires_at
+        ? new Date(latest.token_expires_at).getTime()
+        : Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(latestExp) || latestExp > Date.now() + TOKEN_REFRESH_BUFFER_MS) {
+        return {
+          account: latest,
+          accessToken: decryptSecretToken(
+            latest.access_token_encrypted,
+            cfg.tokenEncryptionKey,
+            latest.business_id,
+          ),
+          publicToken: latest.public_token,
+        };
+      }
+    }
+
+    if (
+      refreshErr instanceof RazorpayApiError &&
+      (refreshErr.status === 400 || refreshErr.status === 401)
+    ) {
+      await adminClient
+        .from("business_payment_accounts")
+        .update({
+          connection_status: "error",
+          last_error: refreshErr.message.slice(0, 300),
+        })
+        .eq("id", row.id);
+      throw new Error(
+        "PAYMENT_TOKEN_EXPIRED: Merchant must reconnect Razorpay account.",
+      );
+    }
+    throw refreshErr;
+  }
+
+  if (!refreshed.access_token) {
+    await adminClient
+      .from("business_payment_accounts")
+      .update({
+        connection_status: "error",
+        last_error: "OAuth refresh response omitted access token.",
+      })
+      .eq("id", row.id);
+    throw new Error(
+      "PAYMENT_TOKEN_EXPIRED: Merchant must reconnect Razorpay account.",
+    );
+  }
 
   const nextAccessEnc = encryptSecretToken(
     refreshed.access_token,

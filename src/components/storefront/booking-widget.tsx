@@ -37,6 +37,9 @@ import { useToast } from "@/components/ui/toast";
 import type { CategoryBookingConfig } from "@/lib/constants/categories";
 import type { AvailabilitySlot } from "@/lib/domain/availability";
 import {
+  buildCheckoutDraftStorageKey,
+  formatHoldCountdown,
+  getCheckoutHoldRemainingMs,
   isOnlinePaymentEligibleForService,
   isPaymentHoldReusable,
   loadRazorpayCheckoutScript,
@@ -69,6 +72,12 @@ interface ActiveCheckoutHold {
   paymentExpiresAt: string | null;
 }
 
+interface PendingVerificationDraft {
+  hold: ActiveCheckoutHold;
+  values: CreateBookingInput;
+  response: RazorpayPaymentSuccessResponse;
+}
+
 type CheckoutPhase =
   | "idle"
   | "reserving"
@@ -76,6 +85,7 @@ type CheckoutPhase =
   | "awaiting_payment"
   | "verifying"
   | "payment_interrupted"
+  | "session_expired"
   | "cancelling_hold";
 
 interface PublicStaffOption {
@@ -181,9 +191,14 @@ export function BookingWidget({
     () => createCheckoutIdempotencyKey(),
   );
   const [activeHold, setActiveHold] = useState<ActiveCheckoutHold | null>(null);
+  const [pendingVerification, setPendingVerification] =
+    useState<PendingVerificationDraft | null>(null);
   const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
+  const [holdRemainingMs, setHoldRemainingMs] = useState<number | null>(null);
   const lastFilterKeyRef = useRef<string>("");
+  const draftHydratedRef = useRef<boolean>(false);
+  const skipFilterResetUntilMatchRef = useRef<string | null>(null);
 
   const activeService =
     bookableServices.find((s) => s.id === selectedServiceId) ??
@@ -222,6 +237,141 @@ export function BookingWidget({
     },
   });
 
+  // Persist active payment hold / pending verification across accidental refreshes.
+  useEffect(() => {
+    if (typeof window === "undefined" || draftHydratedRef.current) {
+      return;
+    }
+    draftHydratedRef.current = true;
+    try {
+      const raw = window.sessionStorage.getItem(
+        buildCheckoutDraftStorageKey(business.id),
+      );
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        date?: string;
+        staffId?: string;
+        slot?: AvailabilitySlot;
+        values?: CreateBookingInput;
+        idempotencyKey?: string;
+        hold?: ActiveCheckoutHold | null;
+        pendingVerification?: PendingVerificationDraft | null;
+      };
+      const candidateHold = saved.pendingVerification?.hold ?? saved.hold ?? null;
+      if (!candidateHold || !saved.slot || !saved.values) {
+        window.sessionStorage.removeItem(
+          buildCheckoutDraftStorageKey(business.id),
+        );
+        return;
+      }
+      if (!saved.pendingVerification && !isPaymentHoldReusable(candidateHold)) {
+        window.sessionStorage.removeItem(
+          buildCheckoutDraftStorageKey(business.id),
+        );
+        return;
+      }
+
+      const restoredFilterKey = `${saved.values.serviceId}:${saved.date ?? selectedDate}:${saved.staffId ?? ""}`;
+      skipFilterResetUntilMatchRef.current = restoredFilterKey;
+
+      Promise.resolve().then(() => {
+        if (saved.values?.serviceId) {
+          onSelectServiceId(saved.values.serviceId);
+        }
+        if (saved.date) setSelectedDate(saved.date);
+        if (typeof saved.staffId === "string") setSelectedStaffId(saved.staffId);
+        if (saved.slot) setSelectedSlot(saved.slot);
+        if (saved.values) {
+          setValue("serviceId", saved.values.serviceId);
+          setValue("staffId", saved.values.staffId ?? null);
+          setValue("startAt", saved.values.startAt);
+          setValue("customerName", saved.values.customerName);
+          setValue("customerEmail", saved.values.customerEmail);
+          setValue("customerPhone", saved.values.customerPhone);
+          setValue("notes", saved.values.notes ?? "");
+        }
+        if (saved.idempotencyKey) setCheckoutIdempotencyKey(saved.idempotencyKey);
+        setActiveHold(candidateHold);
+        setPendingVerification(saved.pendingVerification ?? null);
+        setCheckoutPhase("payment_interrupted");
+        setPaymentMessage(
+          saved.pendingVerification
+            ? "Completed payment proof was preserved across page refresh. Click below to finish verification."
+            : `Active reservation hold (${candidateHold.bookingCode}) restored. Complete payment before the hold timer ends.`,
+        );
+        setStep("review");
+        lastFilterKeyRef.current = restoredFilterKey;
+      });
+    } catch {
+      // Ignore malformed browser storage cleanly
+    }
+  }, [business.id, onSelectServiceId, selectedDate, setValue]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const key = buildCheckoutDraftStorageKey(business.id);
+    if (!activeHold && !pendingVerification) {
+      window.sessionStorage.removeItem(key);
+      return;
+    }
+    try {
+      const slot = selectedSlot;
+      if (!slot) return;
+      window.sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          date: selectedDate,
+          staffId: selectedStaffId,
+          slot,
+          values: getValues(),
+          idempotencyKey: checkoutIdempotencyKey,
+          hold: activeHold,
+          pendingVerification,
+        }),
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [
+    activeHold,
+    business.id,
+    checkoutIdempotencyKey,
+    getValues,
+    pendingVerification,
+    selectedDate,
+    selectedSlot,
+    selectedStaffId,
+  ]);
+
+  // Countdown timer for active pending_payment holds; fail cleanly on expiry.
+  useEffect(() => {
+    if (!activeHold?.paymentExpiresAt) {
+      Promise.resolve().then(() => setHoldRemainingMs(null));
+      return;
+    }
+    const tick = () => {
+      const remaining = getCheckoutHoldRemainingMs(activeHold.paymentExpiresAt);
+      setHoldRemainingMs(remaining);
+      if (
+        remaining !== null &&
+        remaining <= 0 &&
+        !pendingVerification &&
+        checkoutPhase !== "verifying" &&
+        checkoutPhase !== "cancelling_hold"
+      ) {
+        setActiveHold(null);
+        setCheckoutPhase("session_expired");
+        setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
+        setPaymentMessage(
+          "Your temporary payment hold expired before payment completed. Please pick a time slot to start a fresh booking.",
+        );
+      }
+    };
+    Promise.resolve().then(tick);
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [activeHold, checkoutPhase, pendingVerification]);
+
   useEffect(() => {
     if (activeService) {
       setValue("serviceId", activeService.id);
@@ -234,7 +384,13 @@ export function BookingWidget({
     }
 
     const filterKey = `${activeService.id}:${selectedDate}:${selectedStaffId}`;
-    const filtersChanged = lastFilterKeyRef.current !== filterKey;
+    let filtersChanged = lastFilterKeyRef.current !== filterKey;
+    if (skipFilterResetUntilMatchRef.current !== null) {
+      if (skipFilterResetUntilMatchRef.current === filterKey) {
+        skipFilterResetUntilMatchRef.current = null;
+      }
+      filtersChanged = false;
+    }
     lastFilterKeyRef.current = filterKey;
 
     let cancelled = false;
@@ -254,6 +410,7 @@ export function BookingWidget({
         setSelectedSlot(null);
         setValue("startAt", "");
         setActiveHold(null);
+        setPendingVerification(null);
         setCheckoutPhase("idle");
         setPaymentMessage(null);
         setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
@@ -305,6 +462,7 @@ export function BookingWidget({
     setSubmitError(null);
     setPaymentMessage(null);
     setActiveHold(null);
+    setPendingVerification(null);
     setCheckoutPhase("idle");
     setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
   }
@@ -355,15 +513,25 @@ export function BookingWidget({
         }),
       });
     } catch {
+      setPendingVerification({ hold, values, response: rzpResponse });
       setCheckoutPhase("payment_interrupted");
       setSubmitError(
-        "Your payment succeeded with Razorpay, but a network error interrupted server verification. Retry verification or check My Account.",
+        "Your payment succeeded with Razorpay, but a network error interrupted server verification. Click Verify Completed Payment to finish confirming your booking.",
       );
       return;
     }
 
     const json = await verifyRes.json().catch(() => null);
     if (!verifyRes.ok || !json?.data?.verification) {
+      if (verifyRes.status >= 500) {
+        setPendingVerification({ hold, values, response: rzpResponse });
+        setCheckoutPhase("payment_interrupted");
+        setSubmitError(
+          "Temporary server error while verifying your completed payment. Click Verify Completed Payment to retry safely.",
+        );
+        return;
+      }
+      setPendingVerification(null);
       setCheckoutPhase("idle");
       setActiveHold(null);
       setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
@@ -404,6 +572,7 @@ export function BookingWidget({
       businessSlug: business.slug,
     };
 
+    setPendingVerification(null);
     setActiveHold(null);
     setCheckoutPhase("idle");
     setConfirmation(booking);
@@ -520,8 +689,26 @@ export function BookingWidget({
     setSubmitError(null);
     setPaymentMessage(null);
 
-    if (activeHold && isPaymentHoldReusable(activeHold)) {
-      await openRazorpayModal(activeHold, values);
+    if (pendingVerification) {
+      await verifyRazorpaySuccess(
+        pendingVerification.hold,
+        pendingVerification.values,
+        pendingVerification.response,
+      );
+      return;
+    }
+
+    if (activeHold) {
+      if (isPaymentHoldReusable(activeHold)) {
+        await openRazorpayModal(activeHold, values);
+        return;
+      }
+      setActiveHold(null);
+      setCheckoutPhase("session_expired");
+      setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
+      setPaymentMessage(
+        "Your temporary payment hold expired before checkout completed. Please choose a time slot to start a fresh reservation.",
+      );
       return;
     }
 
@@ -625,6 +812,7 @@ export function BookingWidget({
         return;
       }
 
+      setPendingVerification(null);
       setActiveHold(null);
       setCheckoutPhase("idle");
       setCheckoutIdempotencyKey(createCheckoutIdempotencyKey());
@@ -694,6 +882,7 @@ export function BookingWidget({
 
   function handleResetBooking() {
     setConfirmation(null);
+    setPendingVerification(null);
     setActiveHold(null);
     setCheckoutPhase("idle");
     setPaymentMessage(null);
@@ -1232,26 +1421,33 @@ export function BookingWidget({
                     </div>
                   )}
                   <div className="sm:col-span-2">
-                    <dt className="text-xs text-muted-foreground">Payment Method</dt>
-                    <dd className="mt-0.5 flex flex-wrap items-center gap-2 font-medium text-foreground">
+                    <dt className="text-xs text-muted-foreground">Payment Summary</dt>
+                    <dd className="mt-1 space-y-1 text-foreground">
                       {isOnlineCheckoutFlow ? (
-                        <>
-                          <span className="inline-flex items-center gap-1.5 text-primary">
-                            <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
-                            Pay Online via Razorpay ({Number(activeService?.price ?? 0).toFixed(2)}{" "}
-                            {activeService?.currency})
-                          </span>
-                          <span className="text-xs font-normal text-muted-foreground">
-                            · Slot held securely while you complete checkout
-                          </span>
-                        </>
+                        <div className="rounded-md border border-border/80 bg-card/80 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                            <span className="inline-flex items-center gap-1.5 text-primary">
+                              <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                              Pay Online via Razorpay
+                            </span>
+                            <span className="tabular-nums">
+                              {Number(activeService?.price ?? 0).toFixed(2)}{" "}
+                              {activeService?.currency}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Direct payment to {business.name} (no extra Slotwise
+                            booking fee). Your slot is held temporarily during
+                            checkout.
+                          </p>
+                        </div>
                       ) : activeService && Number(activeService.price) > 0 ? (
-                        <span>
+                        <span className="font-medium">
                           Pay at Venue ({Number(activeService.price).toFixed(2)}{" "}
                           {activeService.currency})
                         </span>
                       ) : (
-                        <span>No payment required</span>
+                        <span className="font-medium">No payment required</span>
                       )}
                     </dd>
                   </div>
@@ -1260,8 +1456,12 @@ export function BookingWidget({
 
               {paymentMessage && (
                 <div
-                  role="status"
-                  className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                  role={checkoutPhase === "session_expired" ? "alert" : "status"}
+                  className={`space-y-2 rounded-lg border px-3.5 py-3 text-xs ${
+                    checkoutPhase === "session_expired"
+                      ? "border-destructive/30 bg-destructive/10 text-destructive"
+                      : "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                  }`}
                 >
                   <p className="font-medium">{paymentMessage}</p>
                   {activeHold && (
@@ -1270,16 +1470,27 @@ export function BookingWidget({
                       <span className="font-mono font-semibold">
                         {activeHold.bookingCode}
                       </span>
-                      {activeHold.paymentExpiresAt
-                        ? ` · Hold expires ${formatInZone(activeHold.paymentExpiresAt, business.timezone)}`
-                        : ""}
+                      {holdRemainingMs !== null
+                        ? ` · Time remaining ${formatHoldCountdown(holdRemainingMs)}`
+                        : activeHold.paymentExpiresAt
+                          ? ` · Hold expires ${formatInZone(activeHold.paymentExpiresAt, business.timezone)}`
+                          : ""}
                     </p>
                   )}
                 </div>
               )}
 
               <div className="flex flex-wrap gap-3">
-                {activeHold && checkoutPhase === "payment_interrupted" ? (
+                {checkoutPhase === "session_expired" ? (
+                  <Button
+                    type="button"
+                    className="flex-1"
+                    onClick={handleResetBooking}
+                  >
+                    <RefreshCw className="mr-1.5 h-4 w-4" />
+                    Choose Another Time Slot
+                  </Button>
+                ) : activeHold && checkoutPhase === "payment_interrupted" && !pendingVerification ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -1289,7 +1500,7 @@ export function BookingWidget({
                     <XCircle className="mr-1.5 h-4 w-4" />
                     Cancel Hold
                   </Button>
-                ) : (
+                ) : !pendingVerification ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -1299,61 +1510,68 @@ export function BookingWidget({
                     <ArrowLeft className="mr-1.5 h-4 w-4" />
                     Edit Details
                   </Button>
-                )}
+                ) : null}
 
-                <Button
-                  type="submit"
-                  className="flex-1"
-                  disabled={isSubmitting || isCheckoutBusy || requiresSignInBlock}
-                >
-                  {checkoutPhase === "reserving" ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Reserving slot &amp; creating order...
-                    </>
-                  ) : checkoutPhase === "opening_modal" ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Loading Razorpay Checkout...
-                    </>
-                  ) : checkoutPhase === "awaiting_payment" ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Complete payment in Razorpay window...
-                    </>
-                  ) : checkoutPhase === "verifying" ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Verifying payment...
-                    </>
-                  ) : checkoutPhase === "cancelling_hold" ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Releasing reservation hold...
-                    </>
-                  ) : checkoutPhase === "payment_interrupted" ? (
-                    <>
-                      <RefreshCw className="mr-2 h-4 w-4" />
-                      Retry Payment ({Number(activeService?.price ?? 0).toFixed(2)}{" "}
-                      {activeService?.currency})
-                    </>
-                  ) : isSubmitting ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Confirming...
-                    </>
-                  ) : isOnlineCheckoutFlow ? (
-                    <>
-                      <ShieldCheck className="mr-2 h-4 w-4" />
-                      Pay {Number(activeService?.price ?? 0).toFixed(2)}{" "}
-                      {activeService?.currency} &amp; Confirm
-                    </>
-                  ) : business.auto_confirm_bookings ? (
-                    "Confirm Booking"
-                  ) : (
-                    "Submit Booking Request"
-                  )}
-                </Button>
+                {checkoutPhase !== "session_expired" && (
+                  <Button
+                    type="submit"
+                    className="flex-1"
+                    disabled={isSubmitting || isCheckoutBusy || requiresSignInBlock}
+                  >
+                    {checkoutPhase === "reserving" ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Reserving slot &amp; creating order...
+                      </>
+                    ) : checkoutPhase === "opening_modal" ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Loading Razorpay Checkout...
+                      </>
+                    ) : checkoutPhase === "awaiting_payment" ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Complete payment in Razorpay window...
+                      </>
+                    ) : checkoutPhase === "verifying" ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Verifying payment...
+                      </>
+                    ) : checkoutPhase === "cancelling_hold" ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Releasing reservation hold...
+                      </>
+                    ) : pendingVerification ? (
+                      <>
+                        <ShieldCheck className="mr-2 h-4 w-4" />
+                        Verify Completed Payment
+                      </>
+                    ) : checkoutPhase === "payment_interrupted" ? (
+                      <>
+                        <RefreshCw className="mr-2 h-4 w-4" />
+                        Retry Payment ({Number(activeService?.price ?? 0).toFixed(2)}{" "}
+                        {activeService?.currency})
+                      </>
+                    ) : isSubmitting ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Confirming...
+                      </>
+                    ) : isOnlineCheckoutFlow ? (
+                      <>
+                        <ShieldCheck className="mr-2 h-4 w-4" />
+                        Pay {Number(activeService?.price ?? 0).toFixed(2)}{" "}
+                        {activeService?.currency} &amp; Confirm
+                      </>
+                    ) : business.auto_confirm_bookings ? (
+                      "Confirm Booking"
+                    ) : (
+                      "Submit Booking Request"
+                    )}
+                  </Button>
+                )}
               </div>
             </div>
           )}

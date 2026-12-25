@@ -1321,6 +1321,20 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
       await expect(page.locator("form")).toBeVisible();
     }
 
+    // Draft website & policy pages render cleanly with DRAFT notice
+    for (const p of [
+      "/about",
+      "/contact",
+      "/privacy",
+      "/terms",
+      "/cancellation-policy",
+      "/refund-policy",
+    ]) {
+      const policyRes = await page.goto(`${BASE_URL}${p}`);
+      expect(policyRes?.status()).toBe(200);
+      await expect(page.getByText(/DRAFT DOCUMENT/i)).toBeVisible();
+    }
+
     // Protected route redirects
     await page.goto(`${BASE_URL}/dashboard`);
     await expect(page).toHaveURL(/\/auth\/login/);

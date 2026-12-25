@@ -271,7 +271,7 @@ test("BUG 2: Forward-only reschedule migration aligns fallback, notice, advance,
     .readdirSync(path.join(ROOT, "supabase/migrations"))
     .filter((f) => f.endsWith(".sql"))
     .sort();
-  const migrationFile = "20261225221500_align_reschedule_appointment_rules.sql";
+  const migrationFile = "20261225222347_align_reschedule_appointment_rules.sql";
   assert.ok(migrations.includes(migrationFile), `Missing ${migrationFile}`);
   assert.ok(
     migrations.indexOf("20261225192758_atomic_invoice_cancellation_rpc.sql") <

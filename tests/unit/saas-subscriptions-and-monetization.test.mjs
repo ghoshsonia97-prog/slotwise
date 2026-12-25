@@ -1306,7 +1306,7 @@ test("Atomic invoice cancellation RPC migration and lifecycle integration enforc
   const lifecycle = loadTsModule("src/lib/subscriptions/lifecycle.ts");
   const migrationPath = path.join(
     ROOT,
-    "supabase/migrations/20261225190000_atomic_invoice_cancellation_rpc.sql",
+    "supabase/migrations/20261225192758_atomic_invoice_cancellation_rpc.sql",
   );
   const migrationSql = fs.readFileSync(migrationPath, "utf8");
   const allMigrations = fs
@@ -1316,7 +1316,7 @@ test("Atomic invoice cancellation RPC migration and lifecycle integration enforc
 
   assert.equal(
     allMigrations.at(-1),
-    "20261225190000_atomic_invoice_cancellation_rpc.sql",
+    "20261225192758_atomic_invoice_cancellation_rpc.sql",
   );
 
   assert.match(migrationSql, /create or replace function public\.cancel_pending_subscription_invoice\(/i);

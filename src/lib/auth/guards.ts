@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
-import { apiError } from "@/lib/api-response";
+import { apiPrivateError } from "@/lib/api-response";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { uuidSchema } from "@/schemas/common";
 import type { BusinessStatus, MemberRole, Tables } from "@/types/database";
@@ -225,7 +225,7 @@ export async function requireApiUser() {
     return {
       user: null,
       supabase,
-      errorResponse: apiError("UNAUTHORIZED", "Authentication required.", 401),
+      errorResponse: apiPrivateError("UNAUTHORIZED", "Authentication required.", 401),
     };
   }
 
@@ -243,7 +243,7 @@ export async function requireApiBusinessAccess(
       supabase: null,
       membership: null,
       business: null,
-      errorResponse: apiError("BAD_REQUEST", "Invalid business identifier.", 400),
+      errorResponse: apiPrivateError("BAD_REQUEST", "Invalid business identifier.", 400),
     };
   }
 
@@ -255,7 +255,7 @@ export async function requireApiBusinessAccess(
       membership: null,
       business: null,
       errorResponse:
-        errorResponse ?? apiError("UNAUTHORIZED", "Authentication required.", 401),
+        errorResponse ?? apiPrivateError("UNAUTHORIZED", "Authentication required.", 401),
     };
   }
 
@@ -285,7 +285,7 @@ export async function requireApiBusinessAccess(
       supabase,
       membership: null,
       business: null,
-      errorResponse: apiError(
+      errorResponse: apiPrivateError(
         "FORBIDDEN",
         "You do not have access to this business.",
         403,
@@ -299,7 +299,7 @@ export async function requireApiBusinessAccess(
       supabase,
       membership: null,
       business: null,
-      errorResponse: apiError(
+      errorResponse: apiPrivateError(
         "FORBIDDEN",
         "Business owner permissions are required for this action.",
         403,
@@ -316,7 +316,7 @@ export async function requireApiBusinessAccess(
       supabase,
       membership: null,
       business: null,
-      errorResponse: apiError(
+      errorResponse: apiPrivateError(
         "FORBIDDEN",
         "This feature is reserved for verified active businesses.",
         403,
@@ -340,7 +340,7 @@ export async function requireApiPlatformAdmin() {
       user: null,
       supabase,
       errorResponse:
-        errorResponse ?? apiError("UNAUTHORIZED", "Authentication required.", 401),
+        errorResponse ?? apiPrivateError("UNAUTHORIZED", "Authentication required.", 401),
     };
   }
 
@@ -348,7 +348,7 @@ export async function requireApiPlatformAdmin() {
     return {
       user: null,
       supabase,
-      errorResponse: apiError(
+      errorResponse: apiPrivateError(
         "FORBIDDEN",
         "Platform administrator privileges required.",
         403,

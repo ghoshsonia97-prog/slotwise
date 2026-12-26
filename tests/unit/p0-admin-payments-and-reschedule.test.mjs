@@ -74,7 +74,8 @@ test("BUG 1: GET /api/v1/admin/payments enforces 401/403 before admin client acc
   process.env.RAZORPAY_PAYMENTS_ENABLED = "false";
 
   try {
-    const { apiError, apiSuccess } = loadTsModule("src/lib/api-response.ts");
+    const { apiError, apiSuccess, apiPrivateError, apiPrivateSuccess } =
+      loadTsModule("src/lib/api-response.ts");
 
     // 1. Unauthenticated -> 401 and zero adminClient creation
     let adminClientCalls = 0;
@@ -92,7 +93,12 @@ test("BUG 1: GET /api/v1/admin/payments enforces 401/403 before admin client acc
           throw new Error("Should not create admin client before auth");
         },
       },
-      "src/lib/api-response.ts": { apiError, apiSuccess },
+      "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
     });
 
     const unauthRes = await route.GET();
@@ -119,7 +125,12 @@ test("BUG 1: GET /api/v1/admin/payments enforces 401/403 before admin client acc
           throw new Error("Should not create admin client for non-admin");
         },
       },
-      "src/lib/api-response.ts": { apiError, apiSuccess },
+      "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
     });
 
     const nonAdminRes = await route.GET();
@@ -171,11 +182,17 @@ test("BUG 1: GET /api/v1/admin/payments enforces 401/403 before admin client acc
           );
         },
       },
-      "src/lib/api-response.ts": { apiError, apiSuccess },
+      "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
     });
 
     const adminRes = await route.GET();
     assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.headers.get("cache-control"), "private, no-store");
     assert.equal(adminClientCalls, 1);
     assert.equal(userClientTables.length, 0);
     assert.deepEqual(
@@ -220,7 +237,12 @@ test("BUG 1: GET /api/v1/admin/payments enforces 401/403 before admin client acc
             [],
           ),
       },
-      "src/lib/api-response.ts": { apiError, apiSuccess },
+      "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
     });
 
     const missingSchemaRes = await route.GET();
@@ -249,7 +271,12 @@ test("BUG 1: GET /api/v1/admin/payments enforces 401/403 before admin client acc
             [],
           ),
       },
-      "src/lib/api-response.ts": { apiError, apiSuccess },
+      "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
     });
 
     const errRes = await route.GET();
@@ -321,7 +348,8 @@ test("BUG 2: Forward-only reschedule migration aligns fallback, notice, advance,
 });
 
 test("BUG 2: POST reschedule route enforces auth, business ownership/status, and SQLSTATE error mapping", async () => {
-  const { apiError, apiSuccess } = loadTsModule("src/lib/api-response.ts");
+  const { apiError, apiSuccess, apiPrivateError, apiPrivateSuccess } =
+    loadTsModule("src/lib/api-response.ts");
   const BIZ_ID = "11111111-1111-4111-8111-111111111111";
   const APT_ID = "22222222-2222-4222-8222-222222222222";
   const STAFF_ID = "33333333-3333-4333-8333-333333333333";
@@ -362,7 +390,12 @@ test("BUG 2: POST reschedule route enforces auth, business ownership/status, and
           },
         }),
       },
-      "src/lib/api-response.ts": { apiError, apiSuccess },
+      "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
     },
   );
 
@@ -432,7 +465,12 @@ test("BUG 2: POST reschedule route enforces auth, business ownership/status, and
             }),
           }),
         },
-        "src/lib/api-response.ts": { apiError, apiSuccess },
+        "src/lib/api-response.ts": {
+        apiError,
+        apiSuccess,
+        apiPrivateError,
+        apiPrivateSuccess,
+      },
       },
     );
 

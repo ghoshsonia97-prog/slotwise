@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER,
@@ -38,7 +38,7 @@ export async function GET(
   if (dateParam) {
     const validDate = isoDateSchema.safeParse(dateParam);
     if (!validDate.success) {
-      return apiError("BAD_REQUEST", "Date filter must use YYYY-MM-DD format.", 400);
+      return apiPrivateError("BAD_REQUEST", "Date filter must use YYYY-MM-DD format.", 400);
     }
   }
 
@@ -195,7 +195,7 @@ export async function GET(
     completedRes.error ||
     cancelledRes.error
   ) {
-    return apiError("INTERNAL_ERROR", "Unable to load appointments.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load appointments.", 500);
   }
 
   const listCount =
@@ -203,7 +203,7 @@ export async function GET(
       ? listRes.count
       : (listRes.data ?? []).length;
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     appointments: (listRes.data ?? []).filter((apt) =>
       isVisibleDashboardAppointment(apt),
     ),

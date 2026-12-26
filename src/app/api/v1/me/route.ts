@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import {
+  PRIVATE_NO_STORE_HEADERS,
+  apiPrivateError,
+  apiPrivateSuccess,
+} from "@/lib/api-response";
 import {
   isUserEmailVerified,
   isUserPlatformAdmin,
@@ -10,7 +14,13 @@ import { updateProfileSchema } from "@/schemas/profile";
 export async function GET() {
   const { user, supabase, errorResponse } = await requireApiUser();
   if (errorResponse || !user) {
-    return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return (
+      errorResponse ??
+      NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401, headers: PRIVATE_NO_STORE_HEADERS },
+      )
+    );
   }
 
   const [profileRes, membershipsRes] = await Promise.all([
@@ -25,10 +35,10 @@ export async function GET() {
   ]);
 
   if (profileRes.error) {
-    return apiError("INTERNAL_ERROR", "Unable to load profile.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load profile.", 500);
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     userId: user.id,
     email: user.email,
     isEmailVerified: isUserEmailVerified(user),
@@ -41,19 +51,25 @@ export async function GET() {
 export async function PATCH(request: NextRequest) {
   const { user, supabase, errorResponse } = await requireApiUser();
   if (errorResponse || !user) {
-    return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return (
+      errorResponse ??
+      NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401, headers: PRIVATE_NO_STORE_HEADERS },
+      )
+    );
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = updateProfileSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError("BAD_REQUEST", "Validation failed.", 400, {
+    return apiPrivateError("BAD_REQUEST", "Validation failed.", 400, {
       issues: parsed.error.flatten().fieldErrors,
     });
   }
@@ -71,8 +87,8 @@ export async function PATCH(request: NextRequest) {
     .single();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to update profile.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to update profile.", 500);
   }
 
-  return apiSuccess({ profile: data });
+  return apiPrivateSuccess({ profile: data });
 }

@@ -6,16 +6,34 @@ import type {
   PaginationMeta,
 } from "@/types/api";
 
+export const PRIVATE_NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+} as const;
+
 export function apiSuccess<T>(
   data: T,
   status = 200,
   pagination?: PaginationMeta,
+  init?: { headers?: HeadersInit },
 ) {
   const body: ApiSuccessResponse<T> = {
     data,
     ...(pagination ? { meta: { pagination } } : {}),
   };
-  return NextResponse.json(body, { status });
+  return NextResponse.json(body, {
+    status,
+    ...(init?.headers ? { headers: init.headers } : {}),
+  });
+}
+
+export function apiPrivateSuccess<T>(
+  data: T,
+  status = 200,
+  pagination?: PaginationMeta,
+) {
+  return apiSuccess(data, status, pagination, {
+    headers: PRIVATE_NO_STORE_HEADERS,
+  });
 }
 
 export function apiError(
@@ -23,6 +41,7 @@ export function apiError(
   message: string,
   status: number,
   details?: Record<string, unknown>,
+  init?: { headers?: HeadersInit },
 ) {
   const body: ApiErrorResponse = {
     error: {
@@ -31,7 +50,21 @@ export function apiError(
       ...(details ? { details } : {}),
     },
   };
-  return NextResponse.json(body, { status });
+  return NextResponse.json(body, {
+    status,
+    ...(init?.headers ? { headers: init.headers } : {}),
+  });
+}
+
+export function apiPrivateError(
+  code: ApiErrorCode,
+  message: string,
+  status: number,
+  details?: Record<string, unknown>,
+) {
+  return apiError(code, message, status, details, {
+    headers: PRIVATE_NO_STORE_HEADERS,
+  });
 }
 
 export function formatFieldValidationSummary(

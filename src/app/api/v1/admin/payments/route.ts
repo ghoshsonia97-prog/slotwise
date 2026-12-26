@@ -1,4 +1,4 @@
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiPlatformAdmin } from "@/lib/auth/guards";
 import {
   asPaymentAdminBridge,
@@ -65,7 +65,7 @@ export async function GET() {
     isPaymentSchemaMissingError(refundAttemptsRes.error) ||
     isPaymentSchemaMissingError(webhookEventsRes.error)
   ) {
-    return apiSuccess({
+    return apiPrivateSuccess({
       paymentsEnabled,
       schemaReady: false,
       accounts: [],
@@ -81,14 +81,14 @@ export async function GET() {
     refundAttemptsRes.error ||
     webhookEventsRes.error
   ) {
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to load platform payment telemetry.",
       500,
     );
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     paymentsEnabled,
     schemaReady: true,
     accounts: accountsRes.data ?? [],

@@ -1,5 +1,5 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { apiError } from "@/lib/api-response";
+import type { NextRequest } from "next/server";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiPlatformAdmin } from "@/lib/auth/guards";
 import { loadAdminSaasOverview } from "@/lib/subscriptions/analytics";
 import {
@@ -23,17 +23,12 @@ export async function GET() {
     const overview = await loadAdminSaasOverview(admin);
 
     if (!overview.schemaReady) {
-      return NextResponse.json(
-        {
-          data: {
-            ...overview,
-            plans: [],
-            subscriptions: [],
-            referrals: [],
-          },
-        },
-        { status: 200, headers: { "Cache-Control": "no-store" } },
-      );
+      return apiPrivateSuccess({
+        ...overview,
+        plans: [],
+        subscriptions: [],
+        referrals: [],
+      });
     }
 
     const [plansRes, subsRes, businessesRes, profilesRes, convRes] =
@@ -90,20 +85,15 @@ export async function GET() {
         bizById.get(r.referred_business_id)?.name ?? "Unknown business",
     }));
 
-    return NextResponse.json(
-      {
-        data: {
-          ...overview,
-          plans,
-          subscriptions,
-          referrals,
-        },
-      },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiPrivateSuccess({
+      ...overview,
+      plans,
+      subscriptions,
+      referrals,
+    });
   } catch (err) {
     console.error("[admin/saas/get] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to load SaaS analytics.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load SaaS analytics.", 500);
   }
 }
 
@@ -117,7 +107,7 @@ export async function PATCH(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const admin = createSupabaseAdminClient();
@@ -126,7 +116,7 @@ export async function PATCH(request: NextRequest) {
   if (payload?.kind === "settings") {
     const parsed = adminUpdateBillingSettingsSchema.safeParse(payload);
     if (!parsed.success) {
-      return apiError(
+      return apiPrivateError(
         "BAD_REQUEST",
         parsed.error.issues[0]?.message ?? "Invalid billing settings.",
         400,
@@ -151,13 +141,13 @@ export async function PATCH(request: NextRequest) {
 
     if (updErr) {
       if (isSubscriptionSchemaMissingError(updErr)) {
-        return apiError(
+        return apiPrivateError(
           "INTERNAL_ERROR",
           "Subscription schema is not yet applied.",
           503,
         );
       }
-      return apiError("INTERNAL_ERROR", "Unable to save billing settings.", 500);
+      return apiPrivateError("INTERNAL_ERROR", "Unable to save billing settings.", 500);
     }
 
     await admin.from("audit_logs").insert({
@@ -171,16 +161,13 @@ export async function PATCH(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(
-      { data: { settings: parsed.data } },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiPrivateSuccess({ settings: parsed.data });
   }
 
   if (payload?.kind === "plan") {
     const parsed = adminUpdatePlanSchema.safeParse(payload);
     if (!parsed.success) {
-      return apiError(
+      return apiPrivateError(
         "BAD_REQUEST",
         parsed.error.issues[0]?.message ?? "Invalid plan configuration.",
         400,
@@ -194,7 +181,7 @@ export async function PATCH(request: NextRequest) {
       .maybeSingle();
 
     if (!prevPlan) {
-      return apiError("NOT_FOUND", "Subscription plan not found.", 404);
+      return apiPrivateError("NOT_FOUND", "Subscription plan not found.", 404);
     }
 
     const { data: updatedPlan, error: updErr } = await admin
@@ -215,7 +202,7 @@ export async function PATCH(request: NextRequest) {
       .single();
 
     if (updErr || !updatedPlan) {
-      return apiError("INTERNAL_ERROR", "Unable to update subscription plan.", 500);
+      return apiPrivateError("INTERNAL_ERROR", "Unable to update subscription plan.", 500);
     }
 
     await admin.from("audit_logs").insert({
@@ -232,11 +219,8 @@ export async function PATCH(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(
-      { data: { plan: mapPlanRow(updatedPlan) } },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiPrivateSuccess({ plan: mapPlanRow(updatedPlan) });
   }
 
-  return apiError("BAD_REQUEST", "Unsupported update kind.", 400);
+  return apiPrivateError("BAD_REQUEST", "Unsupported update kind.", 400);
 }

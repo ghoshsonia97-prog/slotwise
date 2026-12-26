@@ -210,8 +210,8 @@ export function BusinessOverview({
         </Button>
       </div>
 
-      {/* Subscription Overview Banner */}
-      {subscriptionOverview && (
+      {/* Subscription Overview Banner (Owner-only) */}
+      {isOwner && subscriptionOverview && (
         <Card className="border-border bg-card">
           <CardContent className="flex flex-col justify-between gap-4 py-4 sm:flex-row sm:items-center">
             <div className="space-y-1">
@@ -351,9 +351,9 @@ export function BusinessOverview({
         </Card>
       </div>
 
-      {/* Enhanced Business & Revenue Analytics */}
+      {/* Enhanced Business Analytics (revenue metrics gated to Owners) */}
       {enhancedAnalytics && (
-        <EnhancedAnalyticsSection analytics={enhancedAnalytics} />
+        <EnhancedAnalyticsSection analytics={enhancedAnalytics} isOwner={isOwner} />
       )}
 
       {/* Upcoming Appointments & Business Profile Summary */}

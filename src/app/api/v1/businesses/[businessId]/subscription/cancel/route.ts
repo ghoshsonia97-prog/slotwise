@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { cancelBusinessSubscription } from "@/lib/subscriptions/lifecycle";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -23,12 +23,12 @@ export async function POST(
     const text = await request.text();
     if (text.trim().length > 0) body = JSON.parse(text);
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = cancelSubscriptionSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError("BAD_REQUEST", "Invalid cancellation request.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid cancellation request.", 400);
   }
 
   try {
@@ -39,9 +39,9 @@ export async function POST(
       immediate: parsed.data.immediate,
       reason: parsed.data.reason,
     });
-    return apiSuccess(result);
+    return apiPrivateSuccess(result);
   } catch (err) {
     console.error("[subscription/cancel] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to cancel subscription.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to cancel subscription.", 500);
   }
 }

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
@@ -23,7 +23,7 @@ export async function POST(
   }
 
   if (business.owner_id !== user.id) {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "Only the primary business owner can claim the free trial.",
       403,
@@ -35,6 +35,7 @@ export async function POST(
     request.headers,
   );
   if (ipErr || !ipHash) {
+    ipErr?.headers.set("Cache-Control", "private, no-store");
     return ipErr!;
   }
 
@@ -50,6 +51,7 @@ export async function POST(
     { adminClient: admin },
   );
   if (!limit.allowed && limit.response) {
+    limit.response.headers.set("Cache-Control", "private, no-store");
     return limit.response;
   }
 
@@ -69,13 +71,13 @@ export async function POST(
             : result.reason === "business_ineligible"
               ? "This business is not eligible for a free trial."
               : "A trial or active grace period is already in progress.";
-      return apiError("POLICY_VIOLATION", msg, 409, { reason: result.reason });
+      return apiPrivateError("POLICY_VIOLATION", msg, 409, { reason: result.reason });
     }
 
-    return apiSuccess(result, 201);
+    return apiPrivateSuccess(result, 201);
   } catch (err) {
     console.error("[subscription/trial] Failed:", err);
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to activate free trial right now.",
       500,

@@ -1,5 +1,5 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { apiError } from "@/lib/api-response";
+import type { NextRequest } from "next/server";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { isSubscriptionSchemaMissingError } from "@/lib/subscriptions/entitlements";
 import { ensureBusinessReferralCode } from "@/lib/subscriptions/referrals";
@@ -11,7 +11,7 @@ export async function GET(
 ) {
   const { businessId } = await context.params;
   const { business, membership, errorResponse } =
-    await requireApiBusinessAccess(businessId);
+    await requireApiBusinessAccess(businessId, { requireOwner: true });
   if (errorResponse || !business || !membership) {
     return errorResponse!;
   }
@@ -37,30 +37,20 @@ export async function GET(
     isSubscriptionSchemaMissingError(refRes.error) ||
     isSubscriptionSchemaMissingError(convRes.error)
   ) {
-    return NextResponse.json(
-      {
-        data: {
-          schemaReady: false,
-          isOwner: membership.role === "owner",
-          referral: null,
-          conversions: [],
-        },
-      },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiPrivateSuccess({
+      schemaReady: false,
+      isOwner: true,
+      referral: null,
+      conversions: [],
+    });
   }
 
-  return NextResponse.json(
-    {
-      data: {
-        schemaReady: true,
-        isOwner: membership.role === "owner",
-        referral: refRes.data ?? null,
-        conversions: convRes.data ?? [],
-      },
-    },
-    { status: 200, headers: { "Cache-Control": "no-store" } },
-  );
+  return apiPrivateSuccess({
+    schemaReady: true,
+    isOwner: true,
+    referral: refRes.data ?? null,
+    conversions: convRes.data ?? [],
+  });
 }
 
 export async function POST(
@@ -84,18 +74,15 @@ export async function POST(
       actorId: user.id,
     });
     if (!referral) {
-      return apiError(
+      return apiPrivateError(
         "INTERNAL_ERROR",
         "Referral schema is not yet initialized on this database.",
         503,
       );
     }
-    return NextResponse.json(
-      { data: { referral } },
-      { status: 201, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiPrivateSuccess({ referral }, 201);
   } catch (err) {
     console.error("[referrals/post] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to generate referral code.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to generate referral code.", 500);
   }
 }

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   asPaymentAdminBridge,
@@ -13,7 +13,10 @@ export async function POST(
   context: { params: Promise<{ businessId: string }> },
 ) {
   const disabledRes = ensureRazorpayPaymentsEnabledResponse();
-  if (disabledRes) return disabledRes;
+  if (disabledRes) {
+    disabledRes.headers.set("Cache-Control", "private, no-store");
+    return disabledRes;
+  }
 
   const { businessId } = await context.params;
   const { user, business, errorResponse } = await requireApiBusinessAccess(
@@ -30,10 +33,10 @@ export async function POST(
       { businessId: business.id, actorId: user.id },
       admin,
     );
-    return apiSuccess({ disconnected: true });
+    return apiPrivateSuccess({ disconnected: true });
   } catch (err) {
     console.error("[payments/oauth/disconnect] Failed:", err);
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to disconnect Razorpay account.",
       500,

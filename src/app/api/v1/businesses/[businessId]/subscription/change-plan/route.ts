@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
@@ -26,7 +26,10 @@ export async function POST(
   const { ipHash, errorResponse: ipErr } = resolveRequiredClientIp(
     request.headers,
   );
-  if (ipErr || !ipHash) return ipErr!;
+  if (ipErr || !ipHash) {
+    ipErr?.headers.set("Cache-Control", "private, no-store");
+    return ipErr!;
+  }
 
   const limit = await enforceRateLimits(
     [
@@ -39,18 +42,21 @@ export async function POST(
     ],
     { adminClient: admin },
   );
-  if (!limit.allowed && limit.response) return limit.response;
+  if (!limit.allowed && limit.response) {
+    limit.response.headers.set("Cache-Control", "private, no-store");
+    return limit.response;
+  }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = changeSubscriptionPlanSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid subscription plan request.",
       400,
@@ -65,13 +71,13 @@ export async function POST(
       planSlug: parsed.data.planSlug,
       billingInterval: parsed.data.billingInterval,
     });
-    return apiSuccess(result);
+    return apiPrivateSuccess(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Plan update failed.";
     if (msg.includes("PLAN_NOT_FOUND") || msg.includes("SUBSCRIPTION_NOT_FOUND")) {
-      return apiError("NOT_FOUND", msg, 404);
+      return apiPrivateError("NOT_FOUND", msg, 404);
     }
     console.error("[subscription/change-plan] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to update subscription plan.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to update subscription plan.", 500);
   }
 }

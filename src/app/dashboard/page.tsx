@@ -61,7 +61,12 @@ async function DashboardDirectoryContent({
     !params.error &&
     params.select !== "1"
   ) {
-    redirect(`/dashboard/${activeMemberships[0].business_id}${billingSuffix}`);
+    const singleMembership = activeMemberships[0];
+    const targetPath =
+      singleMembership.role === "owner"
+        ? `/dashboard/${singleMembership.business_id}${billingSuffix}`
+        : `/dashboard/${singleMembership.business_id}`;
+    redirect(targetPath);
   }
 
   return (
@@ -153,8 +158,16 @@ async function DashboardDirectoryContent({
                 </CardContent>
                 <CardFooter className="border-t border-border pt-4">
                   <Button variant="outline" className="w-full" asChild>
-                    <Link href={`/dashboard/${biz.id}${billingSuffix}`}>
-                      {selectedPlan ? "Continue to Billing & Plan" : "Open Dashboard"}
+                    <Link
+                      href={
+                        m.role === "owner"
+                          ? `/dashboard/${biz.id}${billingSuffix}`
+                          : `/dashboard/${biz.id}`
+                      }
+                    >
+                      {m.role === "owner" && selectedPlan
+                        ? "Continue to Billing & Plan"
+                        : "Open Dashboard"}
                       <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                     </Link>
                   </Button>

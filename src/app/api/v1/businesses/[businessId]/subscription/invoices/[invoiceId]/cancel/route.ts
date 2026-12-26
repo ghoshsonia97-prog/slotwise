@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
@@ -25,14 +25,17 @@ export async function POST(
 
   const parsedInvoiceId = uuidSchema.safeParse(invoiceId);
   if (!parsedInvoiceId.success) {
-    return apiError("BAD_REQUEST", "Invalid invoice identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid invoice identifier.", 400);
   }
 
   const admin = createSupabaseAdminClient();
   const { ipHash, errorResponse: ipErr } = resolveRequiredClientIp(
     request.headers,
   );
-  if (ipErr || !ipHash) return ipErr!;
+  if (ipErr || !ipHash) {
+    ipErr?.headers.set("Cache-Control", "private, no-store");
+    return ipErr!;
+  }
 
   const limit = await enforceRateLimits(
     [
@@ -45,19 +48,22 @@ export async function POST(
     ],
     { adminClient: admin },
   );
-  if (!limit.allowed && limit.response) return limit.response;
+  if (!limit.allowed && limit.response) {
+    limit.response.headers.set("Cache-Control", "private, no-store");
+    return limit.response;
+  }
 
   let body: unknown = {};
   try {
     const text = await request.text();
     if (text.trim().length > 0) body = JSON.parse(text);
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = cancelSubscriptionInvoiceSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid invoice cancellation request.",
       400,
@@ -71,33 +77,33 @@ export async function POST(
       actorId: user.id,
       reason: parsed.data.reason,
     });
-    return apiSuccess(result);
+    return apiPrivateSuccess(result);
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Unable to cancel subscription invoice.";
     if (msg.includes("FORBIDDEN")) {
-      return apiError(
+      return apiPrivateError(
         "FORBIDDEN",
         "Only the business owner can cancel pending subscription requests.",
         403,
       );
     }
     if (msg.includes("INVOICE_NOT_FOUND")) {
-      return apiError("NOT_FOUND", "Subscription invoice not found.", 404);
+      return apiPrivateError("NOT_FOUND", "Subscription invoice not found.", 404);
     }
     if (
       msg.includes("INVOICE_INELIGIBLE") ||
       msg.includes("INVOICE_HAS_ACTIVE_PAYMENT") ||
       msg.includes("INVOICE_STATE_CHANGED")
     ) {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         msg.replace(/^INVOICE_[A-Z_]+:\s*/, ""),
         409,
       );
     }
     console.error("[subscription/invoices/cancel] Failed:", err);
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to cancel pending subscription request.",
       500,

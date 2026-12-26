@@ -38,49 +38,72 @@ function buildRecentMonthKeys(monthsCount: number, now: Date = new Date()): stri
   return keys;
 }
 
-/**
- * Computes real business performance & customer analytics, strictly separating
- * Booked Revenue (appointment price snapshots) from verified Collected and Refunded
- * payment_orders amounts.
- */
-export async function loadBusinessEnhancedAnalytics(
+async function loadAppointmentsAnalyticsInternal(
   client: SupabaseClient<Database>,
   businessId: string,
+  includeFinancials: boolean,
 ): Promise<BusinessEnhancedAnalytics> {
   const now = new Date();
   const nowMs = now.getTime();
   const monthKeys = buildRecentMonthKeys(6, now);
   const firstMonthStart = `${monthKeys[0]}-01T00:00:00.000Z`;
 
-  const [appointmentsRes, paymentOrdersRes] = await Promise.all([
-    runWithPaymentColumnsFallback(
-      () =>
-        client
-          .from("appointments")
-          .select(
-            "id, customer_id, customer_email, service_name_snapshot, price_snapshot, currency_snapshot, start_at, status, payment_required, checkin_token" as "*",
-          )
-          .eq("business_id", businessId)
-          .order("start_at", { ascending: true })
-          .limit(2000),
-      () =>
-        client
-          .from("appointments")
-          .select(
-            "id, customer_id, customer_email, service_name_snapshot, price_snapshot, currency_snapshot, start_at, status",
-          )
-          .eq("business_id", businessId)
-          .order("start_at", { ascending: true })
-          .limit(2000),
-    ),
-    asPaymentAdminBridge(client)
-      .from("payment_orders")
-      .select(
-        "id, appointment_id, status, captured_amount_subunits, currency, captured_currency, refund_status, refund_amount_subunits, created_at",
+  const appointmentsQueryPromise = includeFinancials
+    ? runWithPaymentColumnsFallback(
+        () =>
+          client
+            .from("appointments")
+            .select(
+              "id, customer_id, customer_email, service_name_snapshot, price_snapshot, currency_snapshot, start_at, status, payment_required, checkin_token" as "*",
+            )
+            .eq("business_id", businessId)
+            .order("start_at", { ascending: true })
+            .limit(2000),
+        () =>
+          client
+            .from("appointments")
+            .select(
+              "id, customer_id, customer_email, service_name_snapshot, price_snapshot, currency_snapshot, start_at, status",
+            )
+            .eq("business_id", businessId)
+            .order("start_at", { ascending: true })
+            .limit(2000),
       )
-      .eq("business_id", businessId)
-      .order("created_at", { ascending: false })
-      .limit(2000),
+    : runWithPaymentColumnsFallback(
+        () =>
+          client
+            .from("appointments")
+            .select(
+              "id, customer_id, customer_email, service_name_snapshot, start_at, status, payment_required, checkin_token" as "*",
+            )
+            .eq("business_id", businessId)
+            .order("start_at", { ascending: true })
+            .limit(2000),
+        () =>
+          client
+            .from("appointments")
+            .select(
+              "id, customer_id, customer_email, service_name_snapshot, start_at, status",
+            )
+            .eq("business_id", businessId)
+            .order("start_at", { ascending: true })
+            .limit(2000),
+      );
+
+  const paymentOrdersPromise = includeFinancials
+    ? asPaymentAdminBridge(client)
+        .from("payment_orders")
+        .select(
+          "id, appointment_id, status, captured_amount_subunits, currency, captured_currency, refund_status, refund_amount_subunits, created_at",
+        )
+        .eq("business_id", businessId)
+        .order("created_at", { ascending: false })
+        .limit(2000)
+    : Promise.resolve({ data: null, error: null });
+
+  const [appointmentsRes, paymentOrdersRes] = await Promise.all([
+    appointmentsQueryPromise,
+    paymentOrdersPromise,
   ]);
 
   const rawAppts = ((appointmentsRes.data ?? []) as Array<{
@@ -88,8 +111,8 @@ export async function loadBusinessEnhancedAnalytics(
     customer_id: string | null;
     customer_email: string;
     service_name_snapshot: string;
-    price_snapshot: number;
-    currency_snapshot: string;
+    price_snapshot?: number;
+    currency_snapshot?: string;
     start_at: string;
     status: string;
     payment_required?: boolean | null;
@@ -133,7 +156,9 @@ export async function loadBusinessEnhancedAnalytics(
 
   for (const apt of rawAppts) {
     totalAppointments += 1;
-    defaultCurrency = (apt.currency_snapshot || "INR").toUpperCase();
+    if (includeFinancials) {
+      defaultCurrency = (apt.currency_snapshot || "INR").toUpperCase();
+    }
     const customerKey = apt.customer_id
       ? `uid:${apt.customer_id}`
       : `email:${apt.customer_email.trim().toLowerCase()}`;
@@ -149,8 +174,10 @@ export async function loadBusinessEnhancedAnalytics(
     if (isCancelled) cancelledAppointments += 1;
     if (isUpcoming) upcomingAppointments += 1;
 
-    const aptSubunits = Math.round(Number(apt.price_snapshot ?? 0) * 100);
-    if (!isCancelled) {
+    const aptSubunits = includeFinancials
+      ? Math.round(Number(apt.price_snapshot ?? 0) * 100)
+      : 0;
+    if (includeFinancials && !isCancelled) {
       bookedRevenueSubunits += aptSubunits;
     }
 
@@ -162,7 +189,9 @@ export async function loadBusinessEnhancedAnalytics(
     };
     svcEntry.bookings += 1;
     if (isCompleted) svcEntry.completed += 1;
-    if (!isCancelled) svcEntry.bookedAmountSubunits += aptSubunits;
+    if (includeFinancials && !isCancelled) {
+      svcEntry.bookedAmountSubunits += aptSubunits;
+    }
     serviceMap.set(apt.service_name_snapshot, svcEntry);
 
     const ym = apt.start_at.slice(0, 7);
@@ -171,7 +200,9 @@ export async function loadBusinessEnhancedAnalytics(
       mb.total += 1;
       if (isCompleted) mb.completed += 1;
       if (isCancelled) mb.cancelled += 1;
-      if (!isCancelled) mb.bookedSubunits += aptSubunits;
+      if (includeFinancials && !isCancelled) {
+        mb.bookedSubunits += aptSubunits;
+      }
     }
   }
 
@@ -180,6 +211,44 @@ export async function loadBusinessEnhancedAnalytics(
   for (const cnt of customerSeenCounts.values()) {
     if (cnt <= 1) newCustomers += 1;
     else repeatCustomers += 1;
+  }
+
+  const servicePopularity = Array.from(serviceMap.entries())
+    .map(([serviceName, val]) =>
+      includeFinancials
+        ? { serviceName, ...val }
+        : {
+            serviceName,
+            bookings: val.bookings,
+            completed: val.completed,
+          },
+    )
+    .sort((a, b) => b.bookings - a.bookings)
+    .slice(0, 6);
+
+  const monthlyTrends = monthKeys.map((month) => {
+    const b = monthBuckets.get(month)!;
+    return {
+      month,
+      label: formatMonthLabel(month),
+      total: b.total,
+      completed: b.completed,
+      cancelled: b.cancelled,
+    };
+  });
+
+  if (!includeFinancials) {
+    return {
+      totalAppointments,
+      completedAppointments,
+      cancelledAppointments,
+      upcomingAppointments,
+      newCustomers,
+      repeatCustomers,
+      servicePopularity,
+      monthlyTrends,
+      revenue: null,
+    };
   }
 
   const ordersMissing = isSubscriptionSchemaMissingError(paymentOrdersRes.error);
@@ -225,22 +294,6 @@ export async function loadBusinessEnhancedAnalytics(
     }
   }
 
-  const servicePopularity = Array.from(serviceMap.entries())
-    .map(([serviceName, val]) => ({ serviceName, ...val }))
-    .sort((a, b) => b.bookings - a.bookings)
-    .slice(0, 6);
-
-  const monthlyTrends = monthKeys.map((month) => {
-    const b = monthBuckets.get(month)!;
-    return {
-      month,
-      label: formatMonthLabel(month),
-      total: b.total,
-      completed: b.completed,
-      cancelled: b.cancelled,
-    };
-  });
-
   const monthlyRevenueTrends = monthKeys.map((month) => {
     const b = monthBuckets.get(month)!;
     return {
@@ -276,6 +329,30 @@ export async function loadBusinessEnhancedAnalytics(
       monthlyRevenueTrends,
     },
   };
+}
+
+/**
+ * Computes non-financial operational analytics (appointment volume, service
+ * popularity counts, and customer repeat counts) without querying payment_orders
+ * or appointment pricing snapshots. Safe for Staff dashboard views.
+ */
+export async function loadBusinessOperationalAnalytics(
+  client: SupabaseClient<Database>,
+  businessId: string,
+): Promise<BusinessEnhancedAnalytics> {
+  return loadAppointmentsAnalyticsInternal(client, businessId, false);
+}
+
+/**
+ * Computes real business performance & customer analytics, strictly separating
+ * Booked Revenue (appointment price snapshots) from verified Collected and Refunded
+ * payment_orders amounts. Owner-only when financial telemetry is included.
+ */
+export async function loadBusinessEnhancedAnalytics(
+  client: SupabaseClient<Database>,
+  businessId: string,
+): Promise<BusinessEnhancedAnalytics> {
+  return loadAppointmentsAnalyticsInternal(client, businessId, true);
 }
 
 export function calculateSubscriptionMetricsFromRows(params: {

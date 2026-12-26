@@ -95,6 +95,32 @@ export interface BusinessSubscriptionOverview {
   invoices: SubscriptionInvoiceRecord[];
 }
 
+export interface BusinessServicePopularityItem {
+  serviceName: string;
+  bookings: number;
+  completed: number;
+  bookedAmountSubunits?: number;
+  currency?: string;
+}
+
+export interface BusinessRevenueAnalytics {
+  hasVerifiedPayments: boolean;
+  currency: string;
+  bookedRevenueSubunits: number;
+  collectedRevenueSubunits: number;
+  refundedRevenueSubunits: number;
+  outstandingRevenueSubunits: number;
+  successfulPaymentsCount: number;
+  refundedPaymentsCount: number;
+  monthlyRevenueTrends: Array<{
+    month: string;
+    label: string;
+    bookedSubunits: number;
+    collectedSubunits: number;
+    refundedSubunits: number;
+  }>;
+}
+
 export interface BusinessEnhancedAnalytics {
   totalAppointments: number;
   completedAppointments: number;
@@ -102,13 +128,7 @@ export interface BusinessEnhancedAnalytics {
   upcomingAppointments: number;
   newCustomers: number;
   repeatCustomers: number;
-  servicePopularity: Array<{
-    serviceName: string;
-    bookings: number;
-    completed: number;
-    bookedAmountSubunits: number;
-    currency: string;
-  }>;
+  servicePopularity: BusinessServicePopularityItem[];
   monthlyTrends: Array<{
     month: string;
     label: string;
@@ -116,23 +136,7 @@ export interface BusinessEnhancedAnalytics {
     completed: number;
     cancelled: number;
   }>;
-  revenue: {
-    hasVerifiedPayments: boolean;
-    currency: string;
-    bookedRevenueSubunits: number;
-    collectedRevenueSubunits: number;
-    refundedRevenueSubunits: number;
-    outstandingRevenueSubunits: number;
-    successfulPaymentsCount: number;
-    refundedPaymentsCount: number;
-    monthlyRevenueTrends: Array<{
-      month: string;
-      label: string;
-      bookedSubunits: number;
-      collectedSubunits: number;
-      refundedSubunits: number;
-    }>;
-  };
+  revenue: BusinessRevenueAnalytics | null;
 }
 
 export interface AdminSaasOverviewMetrics {

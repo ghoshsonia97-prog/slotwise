@@ -1,5 +1,5 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { apiError } from "@/lib/api-response";
+import type { NextRequest } from "next/server";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { loadBusinessSubscriptionOverview } from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -10,7 +10,7 @@ export async function GET(
 ) {
   const { businessId } = await context.params;
   const { business, membership, errorResponse } =
-    await requireApiBusinessAccess(businessId);
+    await requireApiBusinessAccess(businessId, { requireOwner: true });
 
   if (errorResponse || !business || !membership) {
     return errorResponse!;
@@ -24,13 +24,10 @@ export async function GET(
       business.owner_id,
       business.timezone,
     );
-    return NextResponse.json(
-      { data: { ...overview, isOwner: membership.role === "owner" } },
-      { status: 200, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiPrivateSuccess({ ...overview, isOwner: true });
   } catch (err) {
     console.error("[subscription/get] Failed:", err);
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to load subscription details.",
       500,

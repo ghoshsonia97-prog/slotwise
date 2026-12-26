@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   asPaymentAdminBridge,
@@ -14,7 +14,7 @@ export async function GET(
 ) {
   const { businessId } = await context.params;
   const { supabase, membership, business, errorResponse } =
-    await requireApiBusinessAccess(businessId);
+    await requireApiBusinessAccess(businessId, { requireOwner: true });
   if (errorResponse || !supabase || !business || !membership) {
     return errorResponse!;
   }
@@ -54,7 +54,7 @@ export async function GET(
     isPaymentSchemaMissingError(ordersRes.error) ||
     isPaymentSchemaMissingError(refundsRes.error)
   ) {
-    return apiSuccess({
+    return apiPrivateSuccess({
       paymentsEnabled,
       schemaReady: false,
       account: null,
@@ -72,7 +72,7 @@ export async function GET(
   }
 
   if (accountRes.error || ordersRes.error || refundsRes.error) {
-    return apiError("INTERNAL_ERROR", "Unable to load payment records.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load payment records.", 500);
   }
 
   const allOrders = (ordersRes.data ?? []) as PaymentOrderRow[];
@@ -134,12 +134,10 @@ export async function GET(
     return true;
   });
 
-  const isOwner = membership.role === "owner";
-
-  return apiSuccess({
+  return apiPrivateSuccess({
     paymentsEnabled,
     schemaReady: true,
-    account: isOwner ? (accountRes.data ?? null) : null,
+    account: accountRes.data ?? null,
     orders: filteredOrders,
     refundAttempts: refundsRes.data ?? [],
     summary: {
@@ -148,12 +146,12 @@ export async function GET(
       pendingCount,
       failedCount,
       refundAttentionCount,
-      capturedByCurrency: isOwner
-        ? Array.from(capturedByCurrencyMap.entries()).map(([currency, amountSubunits]) => ({
-            currency,
-            amountSubunits,
-          }))
-        : [],
+      capturedByCurrency: Array.from(capturedByCurrencyMap.entries()).map(
+        ([currency, amountSubunits]) => ({
+          currency,
+          amountSubunits,
+        }),
+      ),
     },
   });
 }

@@ -34,10 +34,12 @@ import type { BusinessEnhancedAnalytics } from "@/lib/subscriptions/types";
 
 interface EnhancedAnalyticsSectionProps {
   analytics: BusinessEnhancedAnalytics;
+  isOwner?: boolean;
 }
 
 export function EnhancedAnalyticsSection({
   analytics,
+  isOwner = true,
 }: EnhancedAnalyticsSectionProps) {
   const [mounted, setMounted] = useState(false);
 
@@ -45,19 +47,26 @@ export function EnhancedAnalyticsSection({
     Promise.resolve().then(() => setMounted(true));
   }, []);
 
-  const rev = analytics.revenue;
+  const rev = isOwner ? analytics.revenue : null;
+  const showFinancials = Boolean(isOwner && rev);
   const hasTrends = analytics.monthlyTrends.some((m) => m.total > 0);
-  const revenueChartData = rev.monthlyRevenueTrends.map((m) => ({
-    label: m.label,
-    Booked: Number((m.bookedSubunits / 100).toFixed(2)),
-    Collected: Number((m.collectedSubunits / 100).toFixed(2)),
-    Refunded: Number((m.refundedSubunits / 100).toFixed(2)),
-  }));
+  const revenueChartData = rev
+    ? rev.monthlyRevenueTrends.map((m) => ({
+        label: m.label,
+        Booked: Number((m.bookedSubunits / 100).toFixed(2)),
+        Collected: Number((m.collectedSubunits / 100).toFixed(2)),
+        Refunded: Number((m.refundedSubunits / 100).toFixed(2)),
+      }))
+    : [];
 
   return (
     <div className="space-y-6">
       {/* Customer Insights & Strictly Separated Revenue Row */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div
+        className={`grid gap-4 ${
+          showFinancials ? "sm:grid-cols-2 lg:grid-cols-3" : ""
+        }`}
+      >
         <Card className="border-border bg-card">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardDescription className="text-xs font-medium">
@@ -84,57 +93,61 @@ export function EnhancedAnalyticsSection({
           </CardContent>
         </Card>
 
-        <Card className="border-border bg-card">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardDescription className="text-xs font-medium">
-              Booked Appointment Value
-            </CardDescription>
-            <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-semibold tabular-nums text-foreground">
-              {formatInrSubunits(rev.bookedRevenueSubunits, rev.currency)}
-            </p>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Service price total on non-cancelled bookings (includes Pay at Venue)
-            </p>
-          </CardContent>
-        </Card>
+        {rev && (
+          <>
+            <Card className="border-border bg-card">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardDescription className="text-xs font-medium">
+                  Booked Appointment Value
+                </CardDescription>
+                <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-semibold tabular-nums text-foreground">
+                  {formatInrSubunits(rev.bookedRevenueSubunits, rev.currency)}
+                </p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Service price total on non-cancelled bookings (includes Pay at Venue)
+                </p>
+              </CardContent>
+            </Card>
 
-        <Card className="border-border bg-card">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardDescription className="text-xs font-medium">
-              Verified Collected vs. Refunded
-            </CardDescription>
-            <IndianRupee className="h-4 w-4 text-primary" aria-hidden="true" />
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-baseline justify-between gap-2">
-              <div>
-                <p className="text-xl font-semibold tabular-nums text-foreground">
-                  {formatInrSubunits(rev.collectedRevenueSubunits, rev.currency)}
+            <Card className="border-border bg-card">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardDescription className="text-xs font-medium">
+                  Verified Collected vs. Refunded
+                </CardDescription>
+                <IndianRupee className="h-4 w-4 text-primary" aria-hidden="true" />
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-baseline justify-between gap-2">
+                  <div>
+                    <p className="text-xl font-semibold tabular-nums text-foreground">
+                      {formatInrSubunits(rev.collectedRevenueSubunits, rev.currency)}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Collected ({rev.successfulPaymentsCount})
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-base font-semibold tabular-nums text-destructive">
+                      {formatInrSubunits(rev.refundedRevenueSubunits, rev.currency)}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Refunded ({rev.refundedPaymentsCount})
+                    </p>
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Uncollected / Pay-at-Venue:{" "}
+                  <span className="font-medium text-foreground tabular-nums">
+                    {formatInrSubunits(rev.outstandingRevenueSubunits, rev.currency)}
+                  </span>
                 </p>
-                <p className="text-[11px] text-muted-foreground">
-                  Collected ({rev.successfulPaymentsCount})
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="text-base font-semibold tabular-nums text-destructive">
-                  {formatInrSubunits(rev.refundedRevenueSubunits, rev.currency)}
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  Refunded ({rev.refundedPaymentsCount})
-                </p>
-              </div>
-            </div>
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              Uncollected / Pay-at-Venue:{" "}
-              <span className="font-medium text-foreground tabular-nums">
-                {formatInrSubunits(rev.outstandingRevenueSubunits, rev.currency)}
-              </span>
-            </p>
-          </CardContent>
-        </Card>
+              </CardContent>
+            </Card>
+          </>
+        )}
       </div>
 
       {/* Charts & Service Popularity */}
@@ -143,28 +156,37 @@ export function EnhancedAnalyticsSection({
           <CardHeader className="flex flex-row items-center justify-between gap-2">
             <div>
               <CardTitle className="text-lg font-semibold">
-                6-Month Booking &amp; Revenue Trends
+                {showFinancials
+                  ? "6-Month Booking & Revenue Trends"
+                  : "6-Month Appointment Volume Trends"}
               </CardTitle>
               <CardDescription>
-                Compares monthly appointment volume alongside booked vs. verified
-                collected revenue.
+                {showFinancials
+                  ? "Compares monthly appointment volume alongside booked vs. verified collected revenue."
+                  : "Monthly completed and cancelled appointment volume across recent months."}
               </CardDescription>
             </div>
-            <Badge variant="outline" className="text-[11px]">
-              {rev.currency}
-            </Badge>
+            {rev && (
+              <Badge variant="outline" className="text-[11px]">
+                {rev.currency}
+              </Badge>
+            )}
           </CardHeader>
           <CardContent className="space-y-6">
             {!hasTrends ? (
               <EmptyState
                 icon={TrendingUp}
                 title="No multi-month trend data yet"
-                description="Completed bookings and verified payment captures will chart here over time."
+                description={
+                  showFinancials
+                    ? "Completed bookings and verified payment captures will chart here over time."
+                    : "Completed and cancelled appointments will chart here over time."
+                }
               />
             ) : !mounted ? (
               <div className="h-56 w-full animate-pulse rounded-lg bg-muted/50" />
             ) : (
-              <div className="grid gap-6 md:grid-cols-2">
+              <div className={`grid gap-6 ${showFinancials ? "md:grid-cols-2" : ""}`}>
                 <div className="h-56 w-full">
                   <p className="mb-2 text-xs font-medium text-muted-foreground">
                     Appointment Volume
@@ -208,54 +230,56 @@ export function EnhancedAnalyticsSection({
                   </ResponsiveContainer>
                 </div>
 
-                <div className="h-56 w-full">
-                  <p className="mb-2 text-xs font-medium text-muted-foreground">
-                    Booked vs. Collected Revenue
-                  </p>
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                    <LineChart
-                      data={revenueChartData}
-                      margin={{ top: 4, right: 4, left: -10, bottom: 0 }}
-                    >
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        vertical={false}
-                        stroke="var(--border)"
-                      />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip />
-                      <Legend wrapperStyle={{ fontSize: "11px" }} />
-                      <Line
-                        type="monotone"
-                        dataKey="Booked"
-                        stroke="var(--chart-2)"
-                        strokeWidth={2}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="Collected"
-                        stroke="var(--chart-1)"
-                        strokeWidth={2}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="Refunded"
-                        stroke="var(--destructive)"
-                        strokeWidth={2}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
+                {showFinancials && (
+                  <div className="h-56 w-full">
+                    <p className="mb-2 text-xs font-medium text-muted-foreground">
+                      Booked vs. Collected Revenue
+                    </p>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                      <LineChart
+                        data={revenueChartData}
+                        margin={{ top: 4, right: 4, left: -10, bottom: 0 }}
+                      >
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke="var(--border)"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip />
+                        <Legend wrapperStyle={{ fontSize: "11px" }} />
+                        <Line
+                          type="monotone"
+                          dataKey="Booked"
+                          stroke="var(--chart-2)"
+                          strokeWidth={2}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="Collected"
+                          stroke="var(--chart-1)"
+                          strokeWidth={2}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="Refunded"
+                          stroke="var(--destructive)"
+                          strokeWidth={2}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
               </div>
             )}
           </CardContent>
@@ -293,9 +317,14 @@ export function EnhancedAnalyticsSection({
                         {svc.bookings} booked · {svc.completed} completed
                       </p>
                     </div>
-                    <span className="shrink-0 font-semibold tabular-nums text-foreground">
-                      {formatInrSubunits(svc.bookedAmountSubunits, svc.currency)}
-                    </span>
+                    {showFinancials && typeof svc.bookedAmountSubunits === "number" && (
+                      <span className="shrink-0 font-semibold tabular-nums text-foreground">
+                        {formatInrSubunits(
+                          svc.bookedAmountSubunits,
+                          svc.currency ?? rev?.currency ?? "INR",
+                        )}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>

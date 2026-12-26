@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { reactivateBusinessSubscription } from "@/lib/subscriptions/lifecycle";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -24,15 +24,15 @@ export async function POST(
       actorId: user.id,
     });
     if (!result.reactivated) {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         "Only cancelled or expired subscriptions can be reactivated.",
         409,
       );
     }
-    return apiSuccess(result);
+    return apiPrivateSuccess(result);
   } catch (err) {
     console.error("[subscription/reactivate] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to reactivate subscription.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to reactivate subscription.", 500);
   }
 }

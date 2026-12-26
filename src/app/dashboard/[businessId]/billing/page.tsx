@@ -34,6 +34,7 @@ async function BusinessBillingContent({
   const ctx = await requireBusinessAccessPage(
     businessId,
     `/dashboard/${businessId}/billing`,
+    { requireOwner: true },
   );
 
   const admin = createSupabaseAdminClient();
@@ -79,7 +80,7 @@ async function BusinessBillingContent({
         businessName={ctx.business.name}
         businessStatus={ctx.business.status}
         businessTimezone={ctx.business.timezone}
-        isOwner={ctx.membership.role === "owner"}
+        isOwner={true}
         appOrigin={publicEnv.NEXT_PUBLIC_APP_URL}
         serverNowMs={serverNowMs}
         supportDestination={supportDestination}

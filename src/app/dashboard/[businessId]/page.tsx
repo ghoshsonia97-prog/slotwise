@@ -16,7 +16,10 @@ import {
   getLocalDayUtcBounds,
   getLocalIsoDate,
 } from "@/lib/domain/availability";
-import { loadBusinessEnhancedAnalytics } from "@/lib/subscriptions/analytics";
+import {
+  loadBusinessEnhancedAnalytics,
+  loadBusinessOperationalAnalytics,
+} from "@/lib/subscriptions/analytics";
 import { loadBusinessSubscriptionOverview } from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -37,6 +40,7 @@ async function BusinessOverviewContent({
     `/dashboard/${businessId}`,
   );
   const { supabase, business, membership, memberships } = ctx;
+  const isOwner = membership.role === "owner";
   const now = new Date();
   const nowIso = now.toISOString();
   const todayDate = getLocalIsoDate(business.timezone, now);
@@ -165,13 +169,17 @@ async function BusinessOverviewContent({
       .select("day_of_week, is_closed, open_time, close_time")
       .eq("business_id", business.id)
       .order("day_of_week", { ascending: true }),
-    loadBusinessSubscriptionOverview(
-      createSupabaseAdminClient(),
-      business.id,
-      business.owner_id,
-      business.timezone,
-    ),
-    loadBusinessEnhancedAnalytics(supabase, business.id),
+    isOwner
+      ? loadBusinessSubscriptionOverview(
+          createSupabaseAdminClient(),
+          business.id,
+          business.owner_id,
+          business.timezone,
+        )
+      : Promise.resolve(undefined),
+    isOwner
+      ? loadBusinessEnhancedAnalytics(supabase, business.id)
+      : loadBusinessOperationalAnalytics(supabase, business.id),
   ]);
 
   // Aggregate real 14-day appointment rows in business timezone

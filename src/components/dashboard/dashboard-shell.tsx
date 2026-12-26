@@ -59,6 +59,8 @@ export function DashboardShell({
     (m) => m.is_active && m.business !== null,
   );
 
+  const isOwner = membership.role === "owner";
+
   const navItems = [
     {
       label: "Overview",
@@ -95,6 +97,7 @@ export function DashboardShell({
       href: `/dashboard/${business.id}/billing`,
       icon: CreditCard,
       exact: false,
+      ownerOnly: true,
     },
     {
       label: "Business Settings",
@@ -102,7 +105,7 @@ export function DashboardShell({
       icon: Settings,
       exact: false,
     },
-  ];
+  ].filter((item) => !item.ownerOnly || isOwner);
 
   function handleBusinessSwitch(nextBusinessId: string) {
     setMobileNavOpen(false);
@@ -182,7 +185,14 @@ export function DashboardShell({
             </div>
           )}
 
-          <nav aria-label="Business owner navigation" className="space-y-1">
+          <nav
+            aria-label={
+              isOwner
+                ? "Business owner navigation"
+                : "Business workspace navigation"
+            }
+            className="space-y-1"
+          >
             {navItems.map((item) => {
               const active = item.exact
                 ? pathname === item.href

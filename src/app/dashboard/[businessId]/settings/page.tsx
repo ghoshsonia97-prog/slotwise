@@ -21,20 +21,22 @@ async function BusinessSettingsContent({
     businessId,
     `/dashboard/${businessId}/settings`,
   );
+  const isOwner = ctx.membership.role === "owner";
 
-  const admin = createSupabaseAdminClient();
   const [{ data: categories }, overview] = await Promise.all([
     ctx.supabase
       .from("categories")
       .select("id, name, slug")
       .eq("is_active", true)
       .order("sort_order", { ascending: true }),
-    loadBusinessSubscriptionOverview(
-      admin,
-      ctx.business.id,
-      ctx.business.owner_id,
-      ctx.business.timezone,
-    ),
+    isOwner
+      ? loadBusinessSubscriptionOverview(
+          createSupabaseAdminClient(),
+          ctx.business.id,
+          ctx.business.owner_id,
+          ctx.business.timezone,
+        )
+      : Promise.resolve(null),
   ]);
 
   return (
@@ -47,21 +49,33 @@ async function BusinessSettingsContent({
         <BusinessSettingsForm
           business={ctx.business}
           categories={categories ?? []}
-          isOwner={ctx.membership.role === "owner"}
-          brandingGate={{
-            hasEntitlement: overview.entitlements.custom_branding,
-            enforcePlanLimits:
-              overview.schemaReady && overview.settings.enforce_plan_limits,
-            currentPlanName: overview.effectivePlan.name,
-            requiredPlanName: "Professional",
-            upgradeHref: `/dashboard/${ctx.business.id}/billing?plan=professional`,
-          }}
+          isOwner={isOwner}
+          brandingGate={
+            overview
+              ? {
+                  hasEntitlement: overview.entitlements.custom_branding,
+                  enforcePlanLimits:
+                    overview.schemaReady && overview.settings.enforce_plan_limits,
+                  currentPlanName: overview.effectivePlan.name,
+                  requiredPlanName: "Professional",
+                  upgradeHref: `/dashboard/${ctx.business.id}/billing?plan=professional`,
+                }
+              : {
+                  hasEntitlement: false,
+                  enforcePlanLimits: false,
+                  currentPlanName: "Owner managed",
+                  requiredPlanName: "Professional",
+                  upgradeHref: `/dashboard/${ctx.business.id}`,
+                }
+          }
         />
-        <RazorpayPaymentsPanel
-          businessId={ctx.business.id}
-          businessStatus={ctx.business.status}
-          isOwner={ctx.membership.role === "owner"}
-        />
+        {isOwner && (
+          <RazorpayPaymentsPanel
+            businessId={ctx.business.id}
+            businessStatus={ctx.business.status}
+            isOwner={true}
+          />
+        )}
       </div>
     </DashboardShell>
   );

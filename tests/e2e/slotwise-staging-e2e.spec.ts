@@ -1737,4 +1737,89 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
     await expect(page.getByText(/MRR \/ ARR/i)).toBeVisible();
     await expect(page.getByText(/Business Subscriptions & Manual Activations/i)).toBeVisible();
   });
+
+  test("8. Staff financial isolation: operational dashboard preserved while payments, subscription, referrals, billing, and revenue charts are blocked", async ({
+    page,
+    context,
+  }) => {
+    await guardAgainstExternalSupabase(context);
+
+    // 1. Staff views business overview: operational KPIs & volume trends visible, financial UI/links absent
+    await setAuthCookie(context, "token-staff", "staff@greenleaf.example", STAFF_USER_ID);
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}`);
+    await expect(page.getByText(/Customer Insights/i)).toBeVisible();
+    await expect(page.getByText(/Service Popularity/i)).toBeVisible();
+    await expect(page.getByText(/6-Month Appointment Volume Trends/i)).toBeVisible();
+
+    await expect(page.getByRole("link", { name: /Billing & Plan/i })).toHaveCount(0);
+    await expect(page.getByText(/Verified Collected vs\. Refunded/i)).toHaveCount(0);
+    await expect(page.getByText(/Booked Appointment Value/i)).toHaveCount(0);
+    await expect(page.getByText(/Booked vs\. Collected Revenue/i)).toHaveCount(0);
+    await expect(page.getByText(/Plan:/i)).toHaveCount(0);
+
+    // 2. Staff retains operational access to appointments and services
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}/appointments`);
+    await expect(
+      page.getByRole("table").getByText("Visible Free Customer"),
+    ).toBeVisible();
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}/services`);
+    await expect(page.getByText("Initial Screening").first()).toBeVisible();
+
+    // 3. Staff settings view keeps business config readable without mounting RazorpayPaymentsPanel
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}/settings`);
+    await expect(page.getByText(/Direct Merchant Payments/i)).toHaveCount(0);
+
+    // 4. Staff navigating directly to /billing is redirected with error=owner_required
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}/billing`);
+    await expect(page).toHaveURL(
+      new RegExp(`/dashboard/${BIZ_ID}\\?error=owner_required`),
+    );
+    await expect(
+      page.getByText(/Business owner permissions are required to perform that action/i),
+    ).toBeVisible();
+
+    // 5. Staff direct API calls to owner-only financial endpoints return 403 + private, no-store
+    for (const ep of ["payments", "subscription", "referrals"]) {
+      const staffApiRes = await page.request.get(
+        `${BASE_URL}/api/v1/businesses/${BIZ_ID}/${ep}`,
+      );
+      expect(staffApiRes.status(), `Staff GET /${ep} must return 403`).toBe(403);
+      expect(staffApiRes.headers()["cache-control"]).toBe("private, no-store");
+
+      const crossBizRes = await page.request.get(
+        `${BASE_URL}/api/v1/businesses/${OTHER_BIZ_ID}/${ep}`,
+      );
+      expect(crossBizRes.status(), `Cross-biz GET /${ep} must return 403`).toBe(403);
+      expect(crossBizRes.headers()["cache-control"]).toBe("private, no-store");
+    }
+
+    // 5b. Staff single-membership /dashboard?plan=professional redirects directly to dashboard without /billing
+    await page.goto(`${BASE_URL}/dashboard?plan=professional&interval=annual`);
+    await expect(page).toHaveURL(new RegExp(`/dashboard/${BIZ_ID}$`));
+
+    // 5c. Staff cannot invoke owner-only financial mutations and failures return private, no-store
+    const staffMutationRes = await page.request.post(
+      `${BASE_URL}/api/v1/businesses/${BIZ_ID}/subscription/cancel`,
+      { data: { immediate: false } },
+    );
+    expect(staffMutationRes.status()).toBe(403);
+    expect(staffMutationRes.headers()["cache-control"]).toBe("private, no-store");
+
+    // 6. Owner retains full financial API access with private, no-store, billing deep-link, and Settings payment panel
+    await setAuthCookie(context, "token-owner", "owner@greenleaf.example", OWNER_USER_ID);
+    await page.goto(`${BASE_URL}/dashboard?plan=professional&interval=annual`);
+    await expect(page).toHaveURL(
+      new RegExp(`/dashboard/${BIZ_ID}/billing\\?plan=professional&interval=annual$`),
+    );
+    for (const ep of ["payments", "subscription", "referrals"]) {
+      const ownerApiRes = await page.request.get(
+        `${BASE_URL}/api/v1/businesses/${BIZ_ID}/${ep}`,
+      );
+      expect(ownerApiRes.status(), `Owner GET /${ep} must return 200`).toBe(200);
+      expect(ownerApiRes.headers()["cache-control"]).toBe("private, no-store");
+    }
+
+    await page.goto(`${BASE_URL}/dashboard/${BIZ_ID}/settings`);
+    await expect(page.getByText(/Direct Merchant Payments/i)).toBeVisible();
+  });
 });

@@ -1,4 +1,7 @@
+import crypto from "node:crypto";
+import { sanitizeNextPath } from "@/lib/auth/redirect";
 import {
+  computeSha256Hex,
   createSignedOAuthState,
   decryptSecretToken,
   encryptSecretToken,
@@ -19,18 +22,25 @@ import {
 import { getRazorpayPartnerConfig } from "@/schemas/server-env";
 
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+export const RAZORPAY_OAUTH_NONCE_COOKIE = "slotwise_rzp_oauth_nonce";
+export const RAZORPAY_OAUTH_STATE_TTL_SECONDS = 600;
 
 export function initiateBusinessRazorpayOAuth(params: {
   businessId: string;
   userId: string;
   returnTo?: string;
-}): { authorizeUrl: string } {
+}): { authorizeUrl: string; nonce: string; maxAgeSeconds: number } {
   const cfg = getRazorpayPartnerConfig();
+  const fallbackReturnTo = `/dashboard/${params.businessId}/settings`;
+  const safeReturnTo = sanitizeNextPath(params.returnTo, fallbackReturnTo);
+  const nonce = crypto.randomBytes(24).toString("base64url");
   const state = createSignedOAuthState(
     {
       businessId: params.businessId,
       userId: params.userId,
-      returnTo: params.returnTo ?? `/dashboard/${params.businessId}/settings`,
+      returnTo: safeReturnTo,
+      nonce,
+      ttlMs: RAZORPAY_OAUTH_STATE_TTL_SECONDS * 1000,
     },
     cfg.oauthStateSecret,
   );
@@ -40,7 +50,11 @@ export function initiateBusinessRazorpayOAuth(params: {
     state,
     scope: "read_write",
   });
-  return { authorizeUrl };
+  return {
+    authorizeUrl,
+    nonce,
+    maxAgeSeconds: RAZORPAY_OAUTH_STATE_TTL_SECONDS,
+  };
 }
 
 export async function completeBusinessRazorpayOAuthCallback(
@@ -48,6 +62,7 @@ export async function completeBusinessRazorpayOAuthCallback(
     code: string;
     state: string;
     authenticatedUserId: string;
+    expectedNonce: string | null | undefined;
   },
   adminClient: PaymentAdminBridge,
   fetchImpl: typeof fetch = fetch,
@@ -57,10 +72,20 @@ export async function completeBusinessRazorpayOAuthCallback(
   razorpayAccountId: string | null;
 }> {
   const cfg = getRazorpayPartnerConfig();
+  const expectedNonce = params.expectedNonce?.trim() ?? "";
+  if (!expectedNonce) {
+    throw new Error(
+      "OAUTH_NONCE_MISSING: Missing OAuth browser binding cookie.",
+    );
+  }
+
   const parsedState = verifySignedOAuthState(
     params.state,
     cfg.oauthStateSecret,
-    { expectedUserId: params.authenticatedUserId },
+    {
+      expectedUserId: params.authenticatedUserId,
+      expectedNonce,
+    },
   );
 
   const { data: ownership, error: ownerErr } = await adminClient
@@ -74,6 +99,26 @@ export async function completeBusinessRazorpayOAuthCallback(
   if (ownerErr || !ownership || ownership.role !== "owner") {
     throw new Error(
       "OAUTH_FORBIDDEN: Only an active business owner can connect a Razorpay account.",
+    );
+  }
+
+  // Atomically consume the OAuth state nonce once across concurrent/replayed
+  // callbacks using PostgreSQL rate-limit bucket row locking (maxHits=1).
+  const nonceBucketKey = `rzp_oauth_nonce:${computeSha256Hex(parsedState.nonce)}`;
+  const { data: nonceRows, error: nonceErr } = await adminClient.rpc(
+    "check_rate_limit",
+    {
+      p_bucket_key: nonceBucketKey,
+      p_max_hits: 1,
+      p_window_seconds: RAZORPAY_OAUTH_STATE_TTL_SECONDS,
+    },
+  );
+  const nonceClaim = (
+    Array.isArray(nonceRows) ? nonceRows[0] : nonceRows
+  ) as { allowed?: boolean } | null | undefined;
+  if (nonceErr || !nonceClaim || nonceClaim.allowed !== true) {
+    throw new Error(
+      "OAUTH_NONCE_REPLAYED: OAuth authorization state has already been used or could not be verified.",
     );
   }
 

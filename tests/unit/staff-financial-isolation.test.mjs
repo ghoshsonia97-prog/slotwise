@@ -54,6 +54,11 @@ class MockNextResponse {
     this.status = init.status ?? 200;
     this.body = body;
     this.headers = new Headers(init.headers);
+    this._cookies = new Map();
+    this.cookies = {
+      set: (c) => this._cookies.set(c.name, c),
+      get: (n) => this._cookies.get(n),
+    };
   }
 
   async json() {
@@ -806,7 +811,11 @@ test("Financial mutation APIs enforce Owner-only access and return private, no-s
         initiateBusinessRazorpayOAuth: () => {
           serviceCalls += 1;
           if (opts.shouldThrow) throw new Error("boom");
-          return { authorizeUrl: "https://auth.razorpay.example/authorize?state=signed" };
+          return {
+            authorizeUrl: "https://auth.razorpay.example/authorize?state=signed",
+            nonce: "test-oauth-nonce-123",
+            maxAgeSeconds: 600,
+          };
         },
         disconnectBusinessRazorpayAccount: async () => {
           serviceCalls += 1;

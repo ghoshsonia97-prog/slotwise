@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { sanitizeNextPath } from "@/lib/auth/redirect";
 
 const AES_GCM_VERSION = "v1";
 const AES_GCM_IV_BYTES = 12;
@@ -107,6 +108,12 @@ function timingSafeHexEqual(expectedHex: string, actualHex: string): boolean {
   );
 }
 
+export function timingSafeTextEqual(expected: string, actual: string): boolean {
+  const expectedBuf = crypto.createHash("sha256").update(expected, "utf8").digest();
+  const actualBuf = crypto.createHash("sha256").update(actual, "utf8").digest();
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
 /**
  * Creates a stateless CSRF/Origin-bound HMAC-signed OAuth state token.
  */
@@ -115,6 +122,7 @@ export function createSignedOAuthState(
     businessId: string;
     userId: string;
     returnTo: string;
+    nonce?: string;
     nowMs?: number;
     ttlMs?: number;
   },
@@ -125,16 +133,15 @@ export function createSignedOAuthState(
   }
   const nowMs = input.nowMs ?? Date.now();
   const ttlMs = input.ttlMs ?? DEFAULT_STATE_TTL_MS;
-  const safeReturnTo =
-    input.returnTo.startsWith("/") && !input.returnTo.startsWith("//")
-      ? input.returnTo
-      : `/dashboard/${input.businessId}/settings`;
+  const fallbackReturnTo = `/dashboard/${input.businessId}/settings`;
+  const safeReturnTo = sanitizeNextPath(input.returnTo, fallbackReturnTo);
+  const nonce = input.nonce?.trim() || crypto.randomBytes(24).toString("base64url");
 
   const payload: SignedOAuthStatePayload = {
     businessId: input.businessId,
     userId: input.userId,
     returnTo: safeReturnTo,
-    nonce: crypto.randomBytes(16).toString("base64url"),
+    nonce,
     iat: nowMs,
     exp: nowMs + ttlMs,
   };
@@ -148,7 +155,11 @@ export function createSignedOAuthState(
 export function verifySignedOAuthState(
   stateToken: string,
   secret: string,
-  options?: { expectedUserId?: string; nowMs?: number },
+  options?: {
+    expectedUserId?: string;
+    expectedNonce?: string;
+    nowMs?: number;
+  },
 ): SignedOAuthStatePayload {
   const dotIdx = stateToken.lastIndexOf(".");
   if (dotIdx <= 0) {
@@ -185,6 +196,18 @@ export function verifySignedOAuthState(
   if (options?.expectedUserId && parsed.userId !== options.expectedUserId) {
     throw new Error("OAUTH_STATE_USER_MISMATCH: Session owner mismatch.");
   }
+
+  if (options?.expectedNonce !== undefined) {
+    const cleanNonce = options.expectedNonce.trim();
+    if (!cleanNonce || !timingSafeTextEqual(parsed.nonce, cleanNonce)) {
+      throw new Error("OAUTH_NONCE_MISMATCH: OAuth CSRF nonce mismatch.");
+    }
+  }
+
+  parsed.returnTo = sanitizeNextPath(
+    parsed.returnTo,
+    `/dashboard/${parsed.businessId}/settings`,
+  );
 
   return parsed;
 }

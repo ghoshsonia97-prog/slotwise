@@ -1,6 +1,8 @@
+const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
+
 /**
  * Sanitizes a post-auth redirect target so it can never navigate off-origin
- * (blocks protocol-relative `//`, absolute URLs, and control characters).
+ * (blocks protocol-relative `//`, backslashes, external origins, and control characters).
  */
 export function sanitizeNextPath(
   nextParam: string | null | undefined,
@@ -14,12 +16,23 @@ export function sanitizeNextPath(
   if (
     !trimmed.startsWith("/") ||
     trimmed.startsWith("//") ||
-    trimmed.startsWith("/\\") ||
-    trimmed.includes("\n") ||
-    trimmed.includes("\r")
+    trimmed.includes("\\") ||
+    CONTROL_CHAR_REGEX.test(trimmed)
   ) {
     return fallback;
   }
 
-  return trimmed;
+  try {
+    const parsed = new URL(trimmed, "https://slotwise.invalid");
+    if (
+      parsed.origin !== "https://slotwise.invalid" ||
+      !parsed.pathname.startsWith("/") ||
+      parsed.pathname.startsWith("//")
+    ) {
+      return fallback;
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
 }

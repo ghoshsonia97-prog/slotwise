@@ -718,6 +718,7 @@ export function BookingWidget({
     try {
       response = await fetch("/api/v1/payments/checkout", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...values,
@@ -795,6 +796,7 @@ export function BookingWidget({
     try {
       const res = await fetch("/api/v1/payments/cancel", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           appointmentId: activeHold.appointmentId,

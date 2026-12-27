@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { apiSuccess } from "@/lib/api-response";
+import { apiError, apiSuccess } from "@/lib/api-response";
 import {
   DEFAULT_BILLING_SETTINGS,
   FALLBACK_STARTER_PLAN,
@@ -34,6 +34,18 @@ export async function GET() {
       plans: [FALLBACK_STARTER_PLAN],
       settings: DEFAULT_BILLING_SETTINGS,
     });
+  }
+
+  if (plansRes.error || settingsRes.error) {
+    console.error(
+      "[api/v1/plans] Configuration or query failure:",
+      plansRes.error?.code ?? settingsRes.error?.code ?? "UNKNOWN",
+    );
+    return apiError(
+      "INTERNAL_ERROR",
+      "Unable to load subscription plans and billing settings.",
+      500,
+    );
   }
 
   const plans = (plansRes.data ?? []).map(mapPlanRow);

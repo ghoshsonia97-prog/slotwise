@@ -42,13 +42,22 @@ async function PricingContent() {
     isSubscriptionSchemaMissingError(plansRes.error) ||
     isSubscriptionSchemaMissingError(settingsRes.error);
 
+  const configQueryError =
+    !schemaMissing && (plansRes.error || settingsRes.error);
+  if (configQueryError) {
+    console.error(
+      "[pricing] Billing settings/plans query error:",
+      plansRes.error?.code ?? settingsRes.error?.code ?? "UNKNOWN",
+    );
+  }
+
   const plans =
-    !schemaMissing && plansRes.data && plansRes.data.length > 0
+    !schemaMissing && !configQueryError && plansRes.data && plansRes.data.length > 0
       ? plansRes.data.map(mapPlanRow)
       : [FALLBACK_STARTER_PLAN];
 
   const settings =
-    !schemaMissing && settingsRes.data
+    !schemaMissing && !configQueryError && settingsRes.data
       ? {
           default_trial_days: Number(settingsRes.data.default_trial_days),
           grace_period_days: Number(settingsRes.data.grace_period_days),
@@ -74,6 +83,7 @@ async function PricingContent() {
       isSignedIn={Boolean(authCtx)}
       hasBusiness={hasBusiness}
       primaryBusinessId={primaryBusinessId}
+      configUnavailable={Boolean(configQueryError)}
     />
   );
 }

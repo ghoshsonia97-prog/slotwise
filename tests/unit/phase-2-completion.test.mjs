@@ -361,8 +361,15 @@ test("security guards on team, invite, auth, cancel, and storefront-config route
     path.join(ROOT, "src/app/api/v1/payments/cancel/route.ts"),
     "utf8",
   );
-  assert.match(cancelRoute, /aptRow\?\.customer_id/);
-  assert.match(cancelRoute, /user\.id !== aptRow\.customer_id/);
+  assert.match(cancelRoute, /authorizeAndCancelPaymentHold/);
+  assert.match(cancelRoute, /GUEST_CANCEL_COOKIE_NAME/);
+
+  const checkoutSvcSrc = fs.readFileSync(
+    path.join(ROOT, "src/lib/payments/checkout-service.ts"),
+    "utf8",
+  );
+  assert.match(checkoutSvcSrc, /aptRow\.customer_id/);
+  assert.match(checkoutSvcSrc, /authenticatedUserId !== aptRow\.customer_id/);
 
   const authSignupRoute = fs.readFileSync(
     path.join(ROOT, "src/app/api/v1/auth/signup/route.ts"),

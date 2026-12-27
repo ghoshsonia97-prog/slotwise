@@ -27,6 +27,7 @@ interface PricingExperienceProps {
   isSignedIn: boolean;
   hasBusiness: boolean;
   primaryBusinessId?: string | null;
+  configUnavailable?: boolean;
 }
 
 const FAQS = [
@@ -54,6 +55,7 @@ export function PricingExperience({
   isSignedIn,
   hasBusiness,
   primaryBusinessId,
+  configUnavailable = false,
 }: PricingExperienceProps) {
   const [interval, setInterval] = useState<SubscriptionBillingInterval>("monthly");
 
@@ -88,6 +90,15 @@ export function PricingExperience({
           {settings.default_trial_days}-day trial, and upgrade only when your team
           needs multi-staff calendars or deeper revenue analytics.
         </p>
+
+        {configUnavailable && (
+          <div
+            role="alert"
+            className="mx-auto mt-6 max-w-2xl rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          >
+            Live plan configuration is temporarily unavailable. Showing fallback Starter defaults while the configuration issue is resolved.
+          </div>
+        )}
 
         <div className="mt-8 inline-flex items-center rounded-lg border border-border bg-card p-1 shadow-xs">
           <button

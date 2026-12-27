@@ -246,3 +246,209 @@ export function verifyRazorpayCheckoutSignature(
 export function computeSha256Hex(rawBody: string): string {
   return crypto.createHash("sha256").update(rawBody, "utf8").digest("hex");
 }
+
+const GUEST_CANCEL_DOMAIN_PREFIX = "guest_cancel_v1.";
+const MAX_GUEST_CANCEL_TTL_MS = 30 * 60 * 1000;
+
+export interface SignedGuestCancelPayload {
+  businessId: string;
+  appointmentId: string;
+  paymentOrderId: string;
+  providerOrderId: string;
+  nonce: string;
+  iat: number;
+  exp: number;
+}
+
+export interface GuestCancelCapabilityResult {
+  token: string;
+  tokenHash: string;
+  expiresAt: string;
+  maxAgeSeconds: number;
+  payload: SignedGuestCancelPayload;
+}
+
+/**
+ * Generates an HMAC-SHA256 capability token bound to a specific guest
+ * checkout appointment, payment order, business, and provider order ID.
+ * Capability lifetime is strictly bounded by payment_expires_at and never
+ * extends an expiring or expired payment hold.
+ */
+export function createSignedGuestCancelCapability(
+  input: {
+    businessId: string;
+    appointmentId: string;
+    paymentOrderId: string;
+    providerOrderId: string;
+    expiresAtIso: string | null | undefined;
+    nowMs?: number;
+  },
+  secret: string,
+): GuestCancelCapabilityResult {
+  if (!secret || secret.length < 16) {
+    throw new Error("RAZORPAY_OAUTH_STATE_SECRET is not properly configured.");
+  }
+  if (
+    !input.businessId ||
+    !input.appointmentId ||
+    !input.paymentOrderId ||
+    !input.providerOrderId
+  ) {
+    throw new Error("INVALID_GUEST_CANCEL_INPUT: Missing checkout identifiers.");
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const rawExpiryStr =
+    typeof input.expiresAtIso === "string" ? input.expiresAtIso.trim() : "";
+  if (!rawExpiryStr) {
+    throw new Error(
+      "GUEST_CANCEL_HOLD_INVALID: Missing payment hold expiration timestamp.",
+    );
+  }
+
+  const parsedExpiry = new Date(rawExpiryStr).getTime();
+  if (!Number.isFinite(parsedExpiry) || parsedExpiry <= 0) {
+    throw new Error(
+      "GUEST_CANCEL_HOLD_INVALID: Malformed payment hold expiration timestamp.",
+    );
+  }
+
+  const rawTtl = parsedExpiry - nowMs;
+  if (rawTtl <= 0) {
+    throw new Error(
+      "CHECKOUT_SESSION_EXPIRED: Payment hold has already expired.",
+    );
+  }
+
+  const ttlMs = Math.min(MAX_GUEST_CANCEL_TTL_MS, rawTtl);
+  const exp = nowMs + ttlMs;
+
+  const payload: SignedGuestCancelPayload = {
+    businessId: input.businessId,
+    appointmentId: input.appointmentId,
+    paymentOrderId: input.paymentOrderId,
+    providerOrderId: input.providerOrderId,
+    nonce: crypto.randomBytes(32).toString("base64url"),
+    iat: nowMs,
+    exp,
+  };
+
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString(
+    "base64url",
+  );
+  const sig = signHmacSha256Hex(
+    `${GUEST_CANCEL_DOMAIN_PREFIX}${encoded}`,
+    secret,
+  );
+  const token = `${encoded}.${sig}`;
+
+  return {
+    token,
+    tokenHash: computeSha256Hex(token),
+    expiresAt: new Date(exp).toISOString(),
+    maxAgeSeconds: Math.max(1, Math.ceil(ttlMs / 1000)),
+    payload,
+  };
+}
+
+/**
+ * Verifies a guest checkout cancellation capability signature, expiry,
+ * and expected tenant/appointment/order bindings using constant-time comparisons.
+ */
+export function verifySignedGuestCancelCapability(
+  token: string,
+  secret: string,
+  expected?: {
+    businessId?: string;
+    appointmentId?: string;
+    paymentOrderId?: string;
+    providerOrderId?: string;
+    nowMs?: number;
+  },
+): SignedGuestCancelPayload {
+  const dotIdx = token.lastIndexOf(".");
+  if (dotIdx <= 0) {
+    throw new Error(
+      "GUEST_CANCEL_INVALID: Malformed cancellation capability.",
+    );
+  }
+  const encoded = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  const expectedSig = signHmacSha256Hex(
+    `${GUEST_CANCEL_DOMAIN_PREFIX}${encoded}`,
+    secret,
+  );
+
+  if (!timingSafeHexEqual(expectedSig, providedSig)) {
+    throw new Error(
+      "GUEST_CANCEL_INVALID_SIGNATURE: Cancellation capability signature invalid.",
+    );
+  }
+
+  let parsed: SignedGuestCancelPayload;
+  try {
+    parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8"),
+    ) as SignedGuestCancelPayload;
+  } catch {
+    throw new Error(
+      "GUEST_CANCEL_INVALID: Cancellation capability payload unreadable.",
+    );
+  }
+
+  if (
+    !parsed.businessId ||
+    !parsed.appointmentId ||
+    !parsed.paymentOrderId ||
+    !parsed.providerOrderId ||
+    !parsed.nonce ||
+    !Number.isFinite(parsed.iat) ||
+    !Number.isFinite(parsed.exp)
+  ) {
+    throw new Error(
+      "GUEST_CANCEL_INVALID: Incomplete cancellation capability payload.",
+    );
+  }
+
+  const nowMs = expected?.nowMs ?? Date.now();
+  if (nowMs > parsed.exp) {
+    throw new Error(
+      "GUEST_CANCEL_EXPIRED: Cancellation capability has expired.",
+    );
+  }
+
+  if (
+    expected?.businessId !== undefined &&
+    !timingSafeTextEqual(parsed.businessId, expected.businessId)
+  ) {
+    throw new Error(
+      "GUEST_CANCEL_MISMATCH: Cancellation capability business mismatch.",
+    );
+  }
+  if (
+    expected?.appointmentId !== undefined &&
+    !timingSafeTextEqual(parsed.appointmentId, expected.appointmentId)
+  ) {
+    throw new Error(
+      "GUEST_CANCEL_MISMATCH: Cancellation capability appointment mismatch.",
+    );
+  }
+  if (
+    expected?.paymentOrderId !== undefined &&
+    !timingSafeTextEqual(parsed.paymentOrderId, expected.paymentOrderId)
+  ) {
+    throw new Error(
+      "GUEST_CANCEL_MISMATCH: Cancellation capability payment order mismatch.",
+    );
+  }
+  if (
+    expected?.providerOrderId !== undefined &&
+    !timingSafeTextEqual(parsed.providerOrderId, expected.providerOrderId)
+  ) {
+    throw new Error(
+      "GUEST_CANCEL_MISMATCH: Cancellation capability provider order mismatch.",
+    );
+  }
+
+  return parsed;
+}

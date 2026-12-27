@@ -314,6 +314,9 @@ test("checkout and verification services handle holds, order reuse, signature ch
           attachedOrderId = args.p_provider_order_id;
           return { data: { id: "po-1" }, error: null };
         }
+        if (fn === "set_payment_order_cancel_token_hash") {
+          return { data: true, error: null };
+        }
         if (fn === "confirm_paid_appointment") {
           return {
             data: [
@@ -962,6 +965,9 @@ test("Checkout hold helpers, duplicate/expired sessions, webhooks, refunds, and 
             ],
             error: null,
           };
+        }
+        if (fn === "set_payment_order_cancel_token_hash") {
+          return { data: true, error: null };
         }
         return { data: null, error: null };
       },

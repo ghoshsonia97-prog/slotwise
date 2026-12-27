@@ -1,25 +1,62 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import {
   enforceRateLimits,
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
-import { cancelPendingPaymentHold } from "@/lib/payments/checkout-service";
+import { authorizeAndCancelPaymentHold } from "@/lib/payments/checkout-service";
+import {
+  GUEST_CANCEL_COOKIE_NAME,
+  buildGuestCancelCookieOptions,
+  removeGuestCancelCookieTokens,
+} from "@/lib/payments/guest-cancel";
 import { asPaymentAdminBridge } from "@/lib/payments/types";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { paymentCancelSchema } from "@/schemas/payment";
+import { getRazorpayPartnerConfig } from "@/schemas/server-env";
 import { ensureRazorpayPaymentsEnabledResponse } from "@/app/api/v1/payments/feature";
+
+function applyPrunedCancelCookie(
+  response: ReturnType<typeof apiPrivateError> | ReturnType<typeof apiPrivateSuccess>,
+  request: NextRequest,
+  rawCookie: string | undefined,
+  appointmentId: string,
+  providerOrderId: string,
+) {
+  if (!rawCookie) return;
+  try {
+    const cfg = getRazorpayPartnerConfig();
+    const pruned = removeGuestCancelCookieTokens(
+      rawCookie,
+      cfg.oauthStateSecret,
+      { appointmentId, providerOrderId },
+    );
+    response.cookies.set({
+      ...buildGuestCancelCookieOptions(request, pruned.maxAge),
+      value: pruned.value ?? "",
+    });
+  } catch {
+    response.cookies.set({
+      ...buildGuestCancelCookieOptions(request, 0),
+      value: "",
+    });
+  }
+}
 
 export async function POST(request: NextRequest) {
   const disabledRes = ensureRazorpayPaymentsEnabledResponse();
-  if (disabledRes) return disabledRes;
+  if (disabledRes) {
+    disabledRes.headers.set("Cache-Control", "private, no-store");
+    return disabledRes;
+  }
 
   const admin = createSupabaseAdminClient();
   const { ipHash, errorResponse: ipErr } = resolveRequiredClientIp(
     request.headers,
   );
   if (ipErr || !ipHash) {
+    ipErr?.headers.set("Cache-Control", "private, no-store");
     return ipErr!;
   }
 
@@ -35,6 +72,7 @@ export async function POST(request: NextRequest) {
     { adminClient: admin },
   );
   if (!rateLimit.allowed && rateLimit.response) {
+    rateLimit.response.headers.set("Cache-Control", "private, no-store");
     return rateLimit.response;
   }
 
@@ -42,51 +80,69 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = paymentCancelSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError("BAD_REQUEST", "Invalid cancellation request.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid cancellation request.", 400);
   }
 
-  const bridge = asPaymentAdminBridge(admin);
-  const { data: orderRow, error: orderErr } = await bridge
-    .from("payment_orders")
-    .select("id, appointment_id")
-    .eq("appointment_id", parsed.data.appointmentId)
-    .eq("provider_order_id", parsed.data.providerOrderId)
-    .maybeSingle();
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const rawCancelCookie = request.cookies.get(GUEST_CANCEL_COOKIE_NAME)?.value;
 
-  if (orderErr || !orderRow) {
-    return apiError("NOT_FOUND", "Matching payment reservation not found.", 404);
-  }
+  try {
+    const result = await authorizeAndCancelPaymentHold({
+      input: parsed.data,
+      authenticatedUserId: user?.id ?? null,
+      cookieValue: rawCancelCookie,
+      adminClient: asPaymentAdminBridge(admin),
+    });
 
-  const { data: aptRow } = await bridge
-    .from("appointments")
-    .select("id, customer_id")
-    .eq("id", parsed.data.appointmentId)
-    .maybeSingle();
-
-  if (aptRow?.customer_id) {
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user || user.id !== aptRow.customer_id) {
-      return apiError(
+    if (!result.authorized) {
+      // Uniform 403 prevents enumerating appointmentId / providerOrderId pairs or customer vs guest holds.
+      const forbiddenRes = apiPrivateError(
         "FORBIDDEN",
         "You do not have permission to cancel this payment reservation.",
         403,
       );
+      if (result.shouldPruneCookie) {
+        applyPrunedCancelCookie(
+          forbiddenRes,
+          request,
+          rawCancelCookie,
+          parsed.data.appointmentId,
+          parsed.data.providerOrderId,
+        );
+      }
+      return forbiddenRes;
     }
-  }
 
-  try {
-    const result = await cancelPendingPaymentHold(parsed.data, bridge);
-    return apiSuccess(result);
+    const successRes = apiPrivateSuccess({ released: result.released });
+    if (result.shouldPruneCookie) {
+      applyPrunedCancelCookie(
+        successRes,
+        request,
+        rawCancelCookie,
+        parsed.data.appointmentId,
+        parsed.data.providerOrderId,
+      );
+    }
+    return successRes;
   } catch (err) {
-    console.error("[payments/cancel] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to release reservation.", 500);
+    const code = err instanceof Error ? err.message : "";
+    if (code.includes("GUEST_CANCEL_CAPABILITY_UNAVAILABLE")) {
+      console.error("[payments/cancel] Guest cancellation service unavailable.");
+      return apiPrivateError(
+        "INTERNAL_ERROR",
+        "Unable to release reservation.",
+        503,
+      );
+    }
+    console.error("[payments/cancel] Failed.");
+    return apiPrivateError("INTERNAL_ERROR", "Unable to release reservation.", 500);
   }
 }

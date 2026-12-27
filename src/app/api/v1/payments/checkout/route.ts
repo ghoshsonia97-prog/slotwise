@@ -1,26 +1,37 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import {
   enforceRateLimits,
   hashRateLimitValue,
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
 import { createOrResumePaymentCheckout } from "@/lib/payments/checkout-service";
+import type { GuestCancelCapabilityResult } from "@/lib/payments/crypto";
+import {
+  GUEST_CANCEL_COOKIE_NAME,
+  buildGuestCancelCookieOptions,
+  upsertGuestCancelCookieTokens,
+} from "@/lib/payments/guest-cancel";
 import { asPaymentAdminBridge } from "@/lib/payments/types";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { paymentCheckoutSchema } from "@/schemas/payment";
+import { getRazorpayPartnerConfig } from "@/schemas/server-env";
 import { ensureRazorpayPaymentsEnabledResponse } from "@/app/api/v1/payments/feature";
 
 export async function POST(request: NextRequest) {
   const disabledRes = ensureRazorpayPaymentsEnabledResponse();
-  if (disabledRes) return disabledRes;
+  if (disabledRes) {
+    disabledRes.headers.set("Cache-Control", "private, no-store");
+    return disabledRes;
+  }
 
   const admin = createSupabaseAdminClient();
   const { ipHash, errorResponse: ipErr } = resolveRequiredClientIp(
     request.headers,
   );
   if (ipErr || !ipHash) {
+    ipErr?.headers.set("Cache-Control", "private, no-store");
     return ipErr!;
   }
 
@@ -36,6 +47,7 @@ export async function POST(request: NextRequest) {
     { adminClient: admin },
   );
   if (!ipLimit.allowed && ipLimit.response) {
+    ipLimit.response.headers.set("Cache-Control", "private, no-store");
     return ipLimit.response;
   }
 
@@ -43,12 +55,12 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = paymentCheckoutSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid checkout request.",
       400,
@@ -73,13 +85,13 @@ export async function POST(request: NextRequest) {
   ]);
 
   if (bizErr) {
-    return apiError("INTERNAL_ERROR", "Unable to verify business.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to verify business.", 500);
   }
   if (!business || !business.id) {
-    return apiError("NOT_FOUND", "Active business not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Active business not found.", 404);
   }
   if (business.require_account_for_booking && !user) {
-    return apiError(
+    return apiPrivateError(
       "UNAUTHORIZED",
       "Please sign in with a customer account before booking at this business.",
       401,
@@ -99,26 +111,51 @@ export async function POST(request: NextRequest) {
     { adminClient: admin },
   );
   if (!targetLimit.allowed && targetLimit.response) {
+    targetLimit.response.headers.set("Cache-Control", "private, no-store");
     return targetLimit.response;
   }
 
   try {
+    let guestCancelCap: GuestCancelCapabilityResult | null = null;
     const checkout = await createOrResumePaymentCheckout(input, {
       customerId: user?.id ?? null,
       adminClient: asPaymentAdminBridge(admin),
+      onGuestCancelCapability: (cap) => {
+        guestCancelCap = cap;
+      },
     });
-    return apiSuccess({ checkout }, 201);
+    const response = apiPrivateSuccess({ checkout }, 201);
+
+    const issuedCap = guestCancelCap as GuestCancelCapabilityResult | null;
+    if (!user && issuedCap) {
+      const cfg = getRazorpayPartnerConfig();
+      const mergedCookie = upsertGuestCancelCookieTokens(
+        request.cookies.get(GUEST_CANCEL_COOKIE_NAME)?.value,
+        issuedCap.token,
+        cfg.oauthStateSecret,
+        {
+          appointmentId: checkout.appointmentId,
+          paymentOrderId: checkout.paymentOrderId,
+        },
+      );
+      response.cookies.set({
+        ...buildGuestCancelCookieOptions(request, issuedCap.maxAgeSeconds),
+        value: mergedCookie,
+      });
+    }
+
+    return response;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Checkout failed.";
     if (message.includes("SLOT_CONFLICT")) {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         "That time slot is no longer available. Please choose another slot.",
         409,
       );
     }
     if (message.includes("PAYMENT_ACCOUNT_NOT_CONNECTED")) {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         "This business has not connected online payments yet.",
         409,
@@ -130,9 +167,21 @@ export async function POST(request: NextRequest) {
       message.includes("UNSUPPORTED_CURRENCY") ||
       message.includes("INVALID_")
     ) {
-      return apiError("BAD_REQUEST", message, 400);
+      return apiPrivateError("BAD_REQUEST", message, 400);
     }
-    console.error("[payments/checkout] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to initialize payment checkout.", 500);
+    if (message.includes("GUEST_CANCEL_")) {
+      console.error("[payments/checkout] Guest capability persistence unavailable.");
+      return apiPrivateError(
+        "INTERNAL_ERROR",
+        "Unable to initialize payment checkout.",
+        503,
+      );
+    }
+    console.error("[payments/checkout] Failed:", message);
+    return apiPrivateError(
+      "INTERNAL_ERROR",
+      "Unable to initialize payment checkout.",
+      500,
+    );
   }
 }

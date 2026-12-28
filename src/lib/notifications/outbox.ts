@@ -33,6 +33,8 @@ export interface OutboxProcessSummary {
   sent: number;
   failed: number;
   skipped: number;
+  suppressed: number;
+  blocked: number;
   results: Array<{
     outboxId: number;
     idempotencyKey: string;
@@ -40,6 +42,9 @@ export interface OutboxProcessSummary {
     status: "sent" | "failed";
     attempts: number;
     retryScheduled: boolean;
+    suppressed?: boolean;
+    blockedByIsolation?: boolean;
+    redirectedTo?: string | null;
     messageId?: string | null;
     error?: string | null;
   }>;
@@ -323,6 +328,8 @@ async function markOutboxFailed(
   maxAttempts: number,
   permanent: boolean,
   httpStatus?: number,
+  provider = "resend",
+  blockedByIsolation = false,
 ) {
   const nextRetryAt = permanent
     ? null
@@ -334,7 +341,7 @@ async function markOutboxFailed(
       .from("notification_outbox")
       .update({
         status: "failed",
-        provider: "resend",
+        provider,
         last_error: errorMessage.slice(0, 1000),
         next_retry_at: nextRetryAt,
         updated_at: nowIso,
@@ -345,7 +352,7 @@ async function markOutboxFailed(
       idempotency_key: row.idempotency_key,
       template_name: row.template_name,
       recipient_email: row.recipient_email,
-      provider: "resend",
+      provider,
       attempt_number: row.attempts,
       status: "failed",
       http_status: httpStatus ?? null,
@@ -367,6 +374,7 @@ async function markOutboxFailed(
     status: "failed" as const,
     attempts: row.attempts,
     retryScheduled: Boolean(nextRetryAt),
+    blockedByIsolation,
     error: errorMessage,
   };
 }
@@ -403,6 +411,8 @@ export async function processNotificationOutbox(options?: {
     sent: 0,
     failed: 0,
     skipped: 0,
+    suppressed: 0,
+    blocked: 0,
     results: [],
   };
 
@@ -462,14 +472,20 @@ export async function processNotificationOutbox(options?: {
 
     if (delivery.ok) {
       const nowIso = new Date().toISOString();
+      const isSuppressed = Boolean(
+        delivery.suppressed || delivery.isolation?.suppressed,
+      );
+      const isolationNotice = isSuppressed
+        ? "Suppressed in non-production email isolation mode"
+        : null;
       const [outboxRes, logRes] = await Promise.all([
         admin
           .from("notification_outbox")
           .update({
             status: "sent",
-            provider: delivery.provider,
+            provider: delivery.provider ?? "resend",
             provider_message_id: delivery.messageId,
-            last_error: null,
+            last_error: isolationNotice,
             next_retry_at: null,
             sent_at: nowIso,
             updated_at: nowIso,
@@ -480,11 +496,12 @@ export async function processNotificationOutbox(options?: {
           idempotency_key: row.idempotency_key,
           template_name: row.template_name,
           recipient_email: row.recipient_email,
-          provider: delivery.provider,
+          provider: delivery.provider ?? "resend",
           attempt_number: row.attempts,
           status: "sent",
           provider_message_id: delivery.messageId,
           http_status: delivery.httpStatus,
+          error_message: isolationNotice,
         }),
       ]);
 
@@ -496,6 +513,9 @@ export async function processNotificationOutbox(options?: {
       }
 
       summary.sent += 1;
+      if (isSuppressed) {
+        summary.suppressed += 1;
+      }
       summary.results.push({
         outboxId: row.id,
         idempotencyKey: row.idempotency_key,
@@ -503,9 +523,12 @@ export async function processNotificationOutbox(options?: {
         status: "sent",
         attempts: row.attempts,
         retryScheduled: false,
+        suppressed: isSuppressed,
+        redirectedTo: delivery.isolation?.redirectedTo ?? null,
         messageId: delivery.messageId,
       });
     } else {
+      const blockedByIsolation = Boolean(delivery.blockedByIsolation);
       const result = await markOutboxFailed(
         admin,
         row,
@@ -513,8 +536,13 @@ export async function processNotificationOutbox(options?: {
         maxAttempts,
         delivery.permanent || !delivery.retryable,
         delivery.httpStatus,
+        delivery.provider ?? "resend",
+        blockedByIsolation,
       );
       summary.failed += 1;
+      if (blockedByIsolation) {
+        summary.blocked += 1;
+      }
       summary.results.push(result);
     }
   }

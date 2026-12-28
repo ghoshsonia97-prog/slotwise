@@ -18,7 +18,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { sanitizeNextPath } from "@/lib/auth/redirect";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { signupSchema, type SignupInput } from "@/schemas/auth";
 
 export function SignupForm({
@@ -36,6 +35,7 @@ export function SignupForm({
   const [verificationSentTo, setVerificationSentTo] = useState<string | null>(
     null,
   );
+  const [verificationSuppressed, setVerificationSuppressed] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
   const {
@@ -54,6 +54,7 @@ export function SignupForm({
 
   async function onSubmit(values: SignupInput) {
     setServerError(null);
+    setVerificationSuppressed(false);
 
     try {
       const apiRes = await fetch("/api/v1/auth/signup", {
@@ -70,46 +71,17 @@ export function SignupForm({
         return;
       }
 
-      if (apiJson?.data?.provider === "resend") {
-        setVerificationSentTo(values.email);
+      if (apiJson?.data?.sessionEstablished) {
+        router.push(safeNext);
+        router.refresh();
         return;
       }
+
+      setVerificationSuppressed(Boolean(apiJson?.data?.suppressed));
+      setVerificationSentTo(values.email);
     } catch {
-      // Fall back to direct Supabase Auth signup when the server route is unreachable.
+      setServerError("Unable to create your account right now.");
     }
-
-    const supabase = createSupabaseBrowserClient();
-
-    const { data, error } = await supabase.auth.signUp({
-      email: values.email,
-      password: values.password,
-      options: {
-        // Cosmetic display name only; never used for role authorization.
-        data: { full_name: values.fullName },
-        emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`,
-      },
-    });
-
-    if (error) {
-      setServerError(error.message);
-      return;
-    }
-
-    // Supabase returns an empty identities array if the email already exists (when email enum protection is on).
-    if (data.user && data.user.identities && data.user.identities.length === 0) {
-      setServerError(
-        "An account with this email already exists. Please sign in or reset your password.",
-      );
-      return;
-    }
-
-    if (data.session) {
-      router.push(safeNext);
-      router.refresh();
-      return;
-    }
-
-    setVerificationSentTo(values.email);
   }
 
   if (verificationSentTo) {
@@ -120,14 +92,30 @@ export function SignupForm({
             <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
           </div>
           <CardTitle className="text-xl font-semibold">
-            Verify your email
+            {verificationSuppressed
+              ? "Email delivery disabled in staging"
+              : "Verify your email"}
           </CardTitle>
           <CardDescription>
-            We sent a confirmation link to{" "}
-            <span className="font-medium text-foreground">
-              {verificationSentTo}
-            </span>
-            . Open the link in your inbox to activate your account and continue.
+            {verificationSuppressed ? (
+              <>
+                Email delivery is suppressed in this isolated environment. No
+                confirmation email or account creation request was sent for{" "}
+                <span className="font-medium text-foreground">
+                  {verificationSentTo}
+                </span>
+                .
+              </>
+            ) : (
+              <>
+                We sent a confirmation link to{" "}
+                <span className="font-medium text-foreground">
+                  {verificationSentTo}
+                </span>
+                . Open the link in your inbox to activate your account and
+                continue.
+              </>
+            )}
           </CardDescription>
         </CardHeader>
         <CardFooter>

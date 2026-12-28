@@ -38,7 +38,6 @@ import {
   type UIAppointmentStatus,
 } from "@/lib/constants/business";
 import { getSupportedTimezones } from "@/lib/constants/timezones";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   updateProfileSchema,
   type UpdateProfileFormValues,
@@ -147,20 +146,26 @@ export function AccountDashboard({
   async function handleResendVerification() {
     setIsResending(true);
     setResendState(null);
-    const supabase = createSupabaseBrowserClient();
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email,
-      options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback`,
-      },
-    });
-    setIsResending(false);
-    setResendState(
-      error
-        ? "Unable to resend verification email right now."
-        : "Verification email sent. Check your inbox.",
-    );
+    try {
+      const response = await fetch("/api/v1/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const json = await response.json().catch(() => null);
+      setIsResending(false);
+      setResendState(
+        response.ok
+          ? json?.data?.suppressed
+            ? "Verification email delivery is suppressed in this isolated environment. No external email was sent."
+            : "Verification email sent. Check your inbox."
+          : (json?.error?.message ??
+              "Unable to resend verification email right now."),
+      );
+    } catch {
+      setIsResending(false);
+      setResendState("Unable to resend verification email right now.");
+    }
   }
 
   const pendingPaymentAppointments = appointments.filter((a) =>

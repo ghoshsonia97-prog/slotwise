@@ -6,12 +6,13 @@ import {
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
 import {
-  isResendConfigured,
+  preflightEmailDelivery,
   sendEmailWithResend,
 } from "@/lib/email/resend";
 import { renderPasswordResetEmail } from "@/lib/email/templates";
 import { getPublicEnv } from "@/schemas/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { resetPasswordRequestSchema } from "@/schemas/auth";
 
 export async function POST(request: NextRequest) {
@@ -54,8 +55,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!isResendConfigured()) {
-    return apiSuccess({ provider: "supabase_default" });
+  const preflight = preflightEmailDelivery({ to: parsed.data.email });
+  if (!preflight.allowed) {
+    return apiError(preflight.errorCode, preflight.error, preflight.httpStatus);
   }
 
   const emailHash = hashRateLimitValue(parsed.data.email);
@@ -74,14 +76,33 @@ export async function POST(request: NextRequest) {
     return emailLimit.response;
   }
 
+  if (preflight.deliveryMode === "suppressed") {
+    return apiSuccess({
+      provider: "resend_isolated",
+      sent: true,
+      suppressed: true,
+    });
+  }
+
   const appUrl = getPublicEnv().NEXT_PUBLIC_APP_URL.replace(/\/+$/, "");
+  const redirectTo = `${appUrl}/auth/callback?next=${encodeURIComponent("/auth/reset?mode=update")}`;
+
+  if (preflight.deliveryMode === "supabase_default") {
+    const supabase = await createSupabaseServerClient();
+    await supabase.auth.resetPasswordForEmail(parsed.data.email, {
+      redirectTo,
+    });
+    return apiSuccess({
+      provider: "supabase_default",
+      sent: true,
+    });
+  }
+
   const { data: linkData, error: linkErr } =
     await admin.auth.admin.generateLink({
       type: "recovery",
       email: parsed.data.email,
-      options: {
-        redirectTo: `${appUrl}/auth/callback?next=${encodeURIComponent("/auth/reset?mode=update")}`,
-      },
+      options: { redirectTo },
     });
 
   // Always return a generic success message to prevent account enumeration.

@@ -51,7 +51,7 @@ export function ResetPasswordForm({ mode }: ResetPasswordFormProps) {
     setServerError(null);
     setSuccessMessage(null);
 
-    let usedResendProvider = false;
+    let suppressed = false;
     try {
       const apiRes = await fetch("/api/v1/auth/reset-password", {
         method: "POST",
@@ -65,30 +65,18 @@ export function ResetPasswordForm({ mode }: ResetPasswordFormProps) {
         );
         return;
       }
-      if (apiJson?.data?.provider === "resend") {
-        usedResendProvider = true;
-      }
+      suppressed = Boolean(apiJson?.data?.suppressed);
     } catch {
-      // Fall back to direct Supabase Auth password reset.
+      setServerError("Unable to send reset link. Please try again.");
+      return;
     }
 
-    if (!usedResendProvider) {
-      const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
-        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/auth/reset?mode=update")}`,
-      });
-
-      if (error) {
-        setServerError("Unable to send reset link. Please try again.");
-        return;
-      }
-    }
-
-    const msg =
-      "If an account exists for that email, a password reset link has been sent.";
+    const msg = suppressed
+      ? "Email delivery is suppressed in this isolated environment. If an account exists for that email, no reset email was sent."
+      : "If an account exists for that email, a password reset link has been sent.";
     setSuccessMessage(msg);
     toast({
-      title: "Reset link requested",
+      title: suppressed ? "Reset email suppressed" : "Reset link requested",
       description: msg,
       variant: "success",
     });

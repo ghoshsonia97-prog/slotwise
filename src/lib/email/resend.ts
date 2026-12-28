@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 const RESEND_EMAILS_ENDPOINT = "https://api.resend.com/emails";
+const STAGING_VERCEL_PROJECT_ID = "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT";
+const STAGING_SUPABASE_REF = "osnbqmlbvivqtsnwtlla";
 const emailAddressSchema = z.string().trim().email().max(254);
 const domainRuleSchema = z
   .string()
@@ -33,10 +35,29 @@ export interface EmailIsolationConfig {
   productionSender?: string;
   nodeEnv?: string;
   vercelEnv?: string;
+  vercelTargetEnv?: string;
+  vercelProjectId?: string;
+  vercelGitCommitRef?: string;
+  vercelUrl?: string;
+  vercelProjectProductionUrl?: string;
   slotwiseEnv?: string;
   appUrl?: string;
   supabaseUrl?: string;
 }
+
+export type EmailDeliveryPreflightResult =
+  | {
+      allowed: true;
+      deliveryMode: "resend" | "suppressed" | "supabase_default";
+      isolation: EmailIsolationMetadata;
+    }
+  | {
+      allowed: false;
+      httpStatus: 400 | 403 | 503;
+      errorCode: "BAD_REQUEST" | "FORBIDDEN" | "INTERNAL_ERROR";
+      error: string;
+      isolation: EmailIsolationMetadata;
+    };
 
 export interface SendTransactionalEmailInput {
   to: string | string[];
@@ -216,13 +237,71 @@ function isAddressAllowlisted(address: string, allowlist: ParsedAllowlist): bool
   return allowlist.domains.has(domain);
 }
 
-function detectEnvironmentClass(
+function extractUrlHostname(rawUrl: string): { valid: boolean; hostname: string | null } {
+  const trimmed = rawUrl.trim().toLowerCase();
+  if (!trimmed) {
+    return { valid: true, hostname: null };
+  }
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { valid: false, hostname: null };
+    }
+    const rawHostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (!rawHostname || rawHostname.includes("..")) {
+      return { valid: false, hostname: null };
+    }
+    const hostname = rawHostname.endsWith(".")
+      ? rawHostname.slice(0, -1)
+      : rawHostname;
+    return { valid: Boolean(hostname), hostname: hostname || null };
+  } catch {
+    return { valid: false, hostname: null };
+  }
+}
+
+function isStagingOrLocalHostname(hostname: string): boolean {
+  if (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1"
+  ) {
+    return true;
+  }
+  if (
+    hostname === "slotwise-staging" ||
+    hostname === "slotwise-staging.vercel.app" ||
+    hostname.startsWith("slotwise-staging-") ||
+    hostname.endsWith(".slotwise-staging.vercel.app")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function detectEnvironmentClass(
   isolation?: EmailIsolationConfig,
 ): "production" | "non_production" {
   const nodeEnv = (isolation?.nodeEnv ?? process.env.NODE_ENV ?? "")
     .trim()
     .toLowerCase();
   const vercelEnv = (isolation?.vercelEnv ?? process.env.VERCEL_ENV ?? "")
+    .trim()
+    .toLowerCase();
+  const vercelTargetEnv = (
+    isolation?.vercelTargetEnv ?? process.env.VERCEL_TARGET_ENV ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  const vercelProjectId = (
+    isolation?.vercelProjectId ?? process.env.VERCEL_PROJECT_ID ?? ""
+  ).trim();
+  const vercelGitRef = (
+    isolation?.vercelGitCommitRef ?? process.env.VERCEL_GIT_COMMIT_REF ?? ""
+  )
     .trim()
     .toLowerCase();
   const slotwiseEnv = (isolation?.slotwiseEnv ?? process.env.SLOTWISE_ENV ?? "")
@@ -236,34 +315,57 @@ function detectEnvironmentClass(
   )
     .trim()
     .toLowerCase();
-  const vercelHost = [
-    process.env.VERCEL_URL ?? "",
-    process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "",
-  ]
-    .join(" ")
-    .trim()
-    .toLowerCase();
+  const rawVercelUrl = (isolation?.vercelUrl ?? process.env.VERCEL_URL ?? "").trim();
+  const rawVercelProdUrl = (
+    isolation?.vercelProjectProductionUrl ??
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ??
+    ""
+  ).trim();
 
   if (nodeEnv !== "production") {
     return "non_production";
   }
-  if (vercelEnv === "preview" || vercelEnv === "development") {
+  if (vercelProjectId && vercelProjectId === STAGING_VERCEL_PROJECT_ID) {
+    return "non_production";
+  }
+  if (vercelGitRef && vercelGitRef !== "main") {
+    return "non_production";
+  }
+  if (vercelEnv && vercelEnv !== "production") {
+    return "non_production";
+  }
+  if (vercelTargetEnv && vercelTargetEnv !== "production") {
     return "non_production";
   }
   if (slotwiseEnv && slotwiseEnv !== "production") {
     return "non_production";
   }
-  if (
-    appUrl.includes("localhost") ||
-    appUrl.includes("127.0.0.1") ||
-    appUrl.includes("slotwise-staging") ||
-    vercelHost.includes("slotwise-staging")
-  ) {
+  if (vercelEnv !== "production" && slotwiseEnv !== "production") {
     return "non_production";
   }
-  if (supabaseUrl.includes("osnbqmlbvivqtsnwtlla")) {
+  if (!supabaseUrl || supabaseUrl.includes(STAGING_SUPABASE_REF)) {
     return "non_production";
   }
+
+  const parsedAppUrl = extractUrlHostname(appUrl);
+  if (!parsedAppUrl.valid || !parsedAppUrl.hostname) {
+    return "non_production";
+  }
+  if (isStagingOrLocalHostname(parsedAppUrl.hostname)) {
+    return "non_production";
+  }
+
+  for (const candidateUrl of [rawVercelUrl, rawVercelProdUrl]) {
+    if (!candidateUrl) continue;
+    const parsedHost = extractUrlHostname(candidateUrl);
+    if (!parsedHost.valid || !parsedHost.hostname) {
+      return "non_production";
+    }
+    if (isStagingOrLocalHostname(parsedHost.hostname)) {
+      return "non_production";
+    }
+  }
+
   return "production";
 }
 
@@ -553,6 +655,134 @@ function evaluateEmailIsolation(params: {
     subject: params.subject,
     html: params.html,
     text: params.text,
+  };
+}
+
+export function preflightEmailDelivery(
+  input: Pick<SendTransactionalEmailInput, "to" | "cc" | "bcc" | "replyTo">,
+  config?: ResendTransportConfig,
+): EmailDeliveryPreflightResult {
+  assertServerOnly();
+
+  const toRes = normalizeRecipientList(input.to);
+  const ccRes = normalizeRecipientList(input.cc);
+  const bccRes = normalizeRecipientList(input.bcc);
+  const environmentClass = detectEnvironmentClass(config?.isolation);
+
+  if (!toRes.ok || toRes.addresses.length === 0 || !ccRes.ok || !bccRes.ok) {
+    return {
+      allowed: false,
+      httpStatus: 400,
+      errorCode: "BAD_REQUEST",
+      error: "Invalid recipient email address.",
+      isolation: {
+        mode: "unconfigured",
+        action: "blocked_misconfigured",
+        suppressed: false,
+        environmentClass,
+      },
+    };
+  }
+
+  if (input.replyTo && !isValidEmailAddress(input.replyTo)) {
+    return {
+      allowed: false,
+      httpStatus: 400,
+      errorCode: "BAD_REQUEST",
+      error: "Invalid reply-to email address.",
+      isolation: {
+        mode: "unconfigured",
+        action: "blocked_misconfigured",
+        suppressed: false,
+        environmentClass,
+      },
+    };
+  }
+
+  const apiKey = (config?.apiKey ?? process.env.RESEND_API_KEY)?.trim();
+  const fromEmail = (config?.fromEmail ?? process.env.RESEND_FROM_EMAIL)?.trim();
+  const replyTo = input.replyTo ? input.replyTo.trim() : null;
+
+  const isolation = evaluateEmailIsolation({
+    to: toRes.addresses,
+    cc: ccRes.addresses,
+    bcc: bccRes.addresses,
+    replyTo,
+    subject: "",
+    html: "",
+    text: "",
+    fromEmail,
+    config: config?.isolation,
+  });
+
+  if (!isolation.allowed) {
+    const isAllowlistBlock =
+      isolation.metadata.action === "blocked_non_allowlisted";
+    return {
+      allowed: false,
+      httpStatus: isAllowlistBlock ? 403 : 503,
+      errorCode: isAllowlistBlock ? "FORBIDDEN" : "INTERNAL_ERROR",
+      error: isolation.error,
+      isolation: isolation.metadata,
+    };
+  }
+
+  if (isolation.suppress) {
+    return {
+      allowed: true,
+      deliveryMode: "suppressed",
+      isolation: {
+        mode: "suppress",
+        action: "suppressed",
+        suppressed: true,
+        environmentClass: isolation.environmentClass,
+      },
+    };
+  }
+
+  const metadata: EmailIsolationMetadata = {
+    mode: isolation.mode,
+    action:
+      isolation.mode === "redirect"
+        ? "redirected"
+        : isolation.mode === "allowlist"
+          ? "allowlist_allowed"
+          : "live_allowed",
+    suppressed: false,
+    redirectedTo: isolation.redirectedTo ?? null,
+    environmentClass: isolation.environmentClass,
+  };
+
+  if (apiKey && fromEmail) {
+    return {
+      allowed: true,
+      deliveryMode: "resend",
+      isolation: metadata,
+    };
+  }
+
+  // Only allow Supabase Auth's default emailer when positively classified as
+  // live production with isolation explicitly off and Resend unconfigured.
+  if (isolation.environmentClass === "production" && isolation.mode === "off") {
+    return {
+      allowed: true,
+      deliveryMode: "supabase_default",
+      isolation: metadata,
+    };
+  }
+
+  return {
+    allowed: false,
+    httpStatus: 503,
+    errorCode: "INTERNAL_ERROR",
+    error:
+      "Email isolation fail-closed: transactional mailer is not configured for this isolated environment.",
+    isolation: {
+      mode: isolation.mode,
+      action: "blocked_misconfigured",
+      suppressed: false,
+      environmentClass: isolation.environmentClass,
+    },
   };
 }
 

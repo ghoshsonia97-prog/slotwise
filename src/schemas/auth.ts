@@ -28,6 +28,11 @@ export const resetPasswordRequestSchema = z.object({
   email: z.string().trim().email("Enter a valid email address."),
 });
 
+export const resendVerificationSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address."),
+  next: z.string().optional(),
+});
+
 export const updatePasswordSchema = z
   .object({
     password: z
@@ -46,4 +51,5 @@ export type SignupInput = z.infer<typeof signupSchema>;
 export type ResetPasswordRequestInput = z.infer<
   typeof resetPasswordRequestSchema
 >;
+export type ResendVerificationInput = z.infer<typeof resendVerificationSchema>;
 export type UpdatePasswordInput = z.infer<typeof updatePasswordSchema>;

@@ -1015,3 +1015,1399 @@ test("Razorpay Sandbox Mocked Lifecycle QA: OAuth, Checkout, Signature Verify, W
     process.env = envBackup;
   }
 });
+
+test("Phase 2Q.3 Environment Classification: Production-target staging, ref, missing signals, and contradictory envs fail closed", () => {
+  const resendMod = loadTsModule("src/lib/email/resend.ts");
+  const baseProd = {
+    nodeEnv: "production",
+    vercelEnv: "production",
+    vercelGitCommitRef: "main",
+    vercelProjectId: "prj_prod_other_project",
+    appUrl: "https://slotwise.app",
+    supabaseUrl: "https://ebxsmlcukmywxjsvjuzi.supabase.co",
+  };
+
+  assert.equal(resendMod.detectEnvironmentClass(baseProd), "production");
+
+  // Vercel Production-target deployment of slotwise-staging project (custom domain or standard domain)
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      ...baseProd,
+      vercelProjectId: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT",
+    }),
+    "non_production",
+  );
+  // Missing Supabase URL with staging project identity
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      ...baseProd,
+      vercelProjectId: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT",
+      supabaseUrl: "",
+    }),
+    "non_production",
+  );
+  // Non-main branch ref even if VERCEL_ENV=production
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      ...baseProd,
+      vercelGitCommitRef: "staging",
+    }),
+    "non_production",
+  );
+  // Contradictory Vercel target vs env
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      ...baseProd,
+      vercelTargetEnv: "preview",
+    }),
+    "non_production",
+  );
+  // Missing Supabase URL alone fails closed
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      ...baseProd,
+      supabaseUrl: "",
+    }),
+    "non_production",
+  );
+  // Missing Vercel/App signals even with NODE_ENV=production fails closed
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      nodeEnv: "production",
+    }),
+    "non_production",
+  );
+  // Preview deployment
+  assert.equal(
+    resendMod.detectEnvironmentClass({
+      ...baseProd,
+      vercelEnv: "preview",
+    }),
+    "non_production",
+  );
+
+  // preflightEmailDelivery permits supabase_default ONLY in positively classified production (mode=off, Resend unconfigured)
+  const prodPreflight = resendMod.preflightEmailDelivery(
+    { to: "user@external-mail.example" },
+    {
+      apiKey: "",
+      fromEmail: "",
+      isolation: { ...baseProd, mode: "off" },
+    },
+  );
+  assert.equal(prodPreflight.allowed, true);
+  assert.equal(prodPreflight.deliveryMode, "supabase_default");
+
+  // Production-target staging with missing Resend & missing EMAIL_ISOLATION_MODE NEVER permits supabase_default
+  const stagingMissing = resendMod.preflightEmailDelivery(
+    { to: "qa@slotwise.invalid" },
+    {
+      apiKey: "",
+      fromEmail: "",
+      isolation: {
+        nodeEnv: "production",
+        vercelEnv: "production",
+        vercelProjectId: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT",
+        vercelGitCommitRef: "staging",
+        appUrl: "https://slotwise-staging.vercel.app",
+        supabaseUrl: "https://osnbqmlbvivqtsnwtlla.supabase.co",
+        mode: undefined,
+      },
+    },
+  );
+  assert.equal(stagingMissing.allowed, false);
+  assert.equal(stagingMissing.httpStatus, 503);
+
+  // Suppress mode succeeds without Resend credentials in staging
+  const stagingSuppress = resendMod.preflightEmailDelivery(
+    { to: "real@external-mail.example" },
+    {
+      apiKey: "",
+      fromEmail: "",
+      isolation: {
+        nodeEnv: "production",
+        vercelEnv: "production",
+        vercelProjectId: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT",
+        vercelGitCommitRef: "staging",
+        appUrl: "https://slotwise-staging.vercel.app",
+        supabaseUrl: "https://osnbqmlbvivqtsnwtlla.supabase.co",
+        mode: "suppress",
+      },
+    },
+  );
+  assert.equal(stagingSuppress.allowed, true);
+  assert.equal(stagingSuppress.deliveryMode, "suppressed");
+});
+
+test("Phase 2Q.3 Auth Email Isolation: Signup, Reset Password, and Verification Resend close Supabase default bypasses", async () => {
+  // Static check: browser forms must contain zero direct Supabase Auth email calls
+  for (const relPath of [
+    "src/components/auth/signup-form.tsx",
+    "src/components/auth/reset-password-form.tsx",
+    "src/components/auth/login-form.tsx",
+    "src/components/account/account-dashboard.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, relPath), "utf8");
+    assert.equal(
+      /supabase\.auth\.(signUp|resetPasswordForEmail|resend)\b/.test(src),
+      false,
+      `${relPath} must not directly call supabase.auth email triggers`,
+    );
+  }
+
+  const loginSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/auth/login-form.tsx"),
+    "utf8",
+  );
+  const dashboardSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/account/account-dashboard.tsx"),
+    "utf8",
+  );
+  assert.match(loginSrc, /\/api\/v1\/auth\/resend-verification/);
+  assert.match(dashboardSrc, /\/api\/v1\/auth\/resend-verification/);
+
+  const envBackup = { ...process.env };
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = "https://slotwise-staging.vercel.app";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://osnbqmlbvivqtsnwtlla.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_staging_test";
+    process.env.SUPABASE_SECRET_KEY = "sb_secret_staging_test";
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "production";
+    process.env.VERCEL_PROJECT_ID = "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+
+    const counters = {
+      generateLink: 0,
+      serverSignUp: 0,
+      serverReset: 0,
+      serverResend: 0,
+      resendFetch: 0,
+      rateLimitMode: "allow",
+      sessionUserEmail: null,
+      profileRow: {
+        id: "usr-unconfirmed-1",
+        full_name: "QA Tester",
+        email: "qa@slotwise.invalid",
+      },
+      authUserRow: {
+        id: "usr-unconfirmed-1",
+        email: "qa@slotwise.invalid",
+        email_confirmed_at: null,
+      },
+    };
+
+    const realResend = loadTsModule("src/lib/email/resend.ts");
+    const wrappedResend = {
+      ...realResend,
+      sendEmailWithResend: async (input, cfg) =>
+        realResend.sendEmailWithResend(input, {
+          ...cfg,
+          fetchImpl: async () => {
+            counters.resendFetch += 1;
+            return new Response(JSON.stringify({ id: "msg_auth_1" }), {
+              status: 200,
+            });
+          },
+        }),
+    };
+
+    const adminMock = {
+      auth: {
+        admin: {
+          generateLink: async ({ email }) => {
+            counters.generateLink += 1;
+            if (email === "nonexistent@slotwise.invalid") {
+              return { data: null, error: { message: "User not found" } };
+            }
+            return {
+              data: { properties: { hashed_token: "hashed_tok_test" } },
+              error: null,
+            };
+          },
+          getUserById: async () => ({
+            data: { user: counters.authUserRow },
+            error: null,
+          }),
+        },
+      },
+      from: (table) => {
+        if (table === "profiles") {
+          return {
+            select: () => ({
+              ilike: (_column, pattern) => ({
+                maybeSingle: async () => {
+                  const target = String(pattern ?? "").trim().toLowerCase();
+                  const row = counters.profileRow;
+                  const matches =
+                    row && String(row.email ?? "").trim().toLowerCase() === target;
+                  return {
+                    data: matches ? row : null,
+                    error: null,
+                  };
+                },
+              }),
+            }),
+          };
+        }
+        return {};
+      },
+    };
+
+    const serverClientMock = {
+      auth: {
+        getUser: async () => ({
+          data: {
+            user: counters.sessionUserEmail
+              ? { id: "usr-1", email: counters.sessionUserEmail }
+              : null,
+          },
+          error: null,
+        }),
+        signUp: async () => {
+          counters.serverSignUp += 1;
+          return { data: { user: null, session: null }, error: null };
+        },
+        resetPasswordForEmail: async () => {
+          counters.serverReset += 1;
+          return { error: null };
+        },
+        resend: async () => {
+          counters.serverResend += 1;
+          return { error: null };
+        },
+      },
+    };
+
+    const commonMocks = {
+      "@/lib/supabase/admin": { createSupabaseAdminClient: () => adminMock },
+      "@/lib/supabase/server": {
+        createSupabaseServerClient: async () => serverClientMock,
+      },
+      "@/lib/auth/rate-limit": {
+        resolveRequiredClientIp: () => ({ ipHash: "ip_hash_1" }),
+        hashRateLimitValue: (v) => `hash_${v}`,
+        enforceRateLimits: async () => {
+          if (counters.rateLimitMode === "deny") {
+            return {
+              allowed: false,
+              response: new Response(
+                JSON.stringify({
+                  error: { code: "RATE_LIMITED", message: "Too many requests" },
+                }),
+                { status: 429 },
+              ),
+            };
+          }
+          return { allowed: true };
+        },
+      },
+      "@/lib/email/resend": wrappedResend,
+    };
+
+    const signupRoute = loadTsModule(
+      "src/app/api/v1/auth/signup/route.ts",
+      commonMocks,
+    );
+    const resetRoute = loadTsModule(
+      "src/app/api/v1/auth/reset-password/route.ts",
+      commonMocks,
+    );
+    const resendRoute = loadTsModule(
+      "src/app/api/v1/auth/resend-verification/route.ts",
+      commonMocks,
+    );
+
+    const makeReq = (body) =>
+      new Request("https://slotwise-staging.vercel.app/api/v1/auth/test", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "203.0.113.10",
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Case 1: Missing Resend & missing EMAIL_ISOLATION_MODE -> all three fail closed (503) with ZERO Supabase/Resend calls
+    delete process.env.RESEND_API_KEY;
+    delete process.env.RESEND_FROM_EMAIL;
+    delete process.env.EMAIL_ISOLATION_MODE;
+
+    const suMissing = await signupRoute.POST(
+      makeReq({
+        fullName: "Test User",
+        email: "qa@slotwise.invalid",
+        password: "Password123!",
+        confirmPassword: "Password123!",
+      }),
+    );
+    const rpMissing = await resetRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    const rvMissing = await resendRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(suMissing.status, 503);
+    assert.equal(rpMissing.status, 503);
+    assert.equal(rvMissing.status, 503);
+    assert.equal(
+      counters.generateLink +
+        counters.serverSignUp +
+        counters.serverReset +
+        counters.serverResend +
+        counters.resendFetch,
+      0,
+    );
+
+    // Case 2: EMAIL_ISOLATION_MODE=suppress without Resend creds -> succeeds safely with zero provider calls or link generation
+    process.env.EMAIL_ISOLATION_MODE = "suppress";
+    const suSuppress = await signupRoute.POST(
+      makeReq({
+        fullName: "Test User",
+        email: "external@external-mail.example",
+        password: "Password123!",
+        confirmPassword: "Password123!",
+      }),
+    );
+    const suSuppressJson = await suSuppress.json();
+    const rpSuppress = await resetRoute.POST(
+      makeReq({ email: "external@external-mail.example" }),
+    );
+    const rvSuppress = await resendRoute.POST(
+      makeReq({ email: "external@external-mail.example" }),
+    );
+    assert.equal(suSuppress.status, 200);
+    assert.equal(suSuppressJson.data.suppressed, true);
+    assert.equal(rpSuppress.status, 200);
+    assert.equal(rvSuppress.status, 200);
+    assert.equal(
+      counters.generateLink +
+        counters.serverSignUp +
+        counters.serverReset +
+        counters.serverResend +
+        counters.resendFetch,
+      0,
+    );
+
+    // Case 3: allowlist mode with Resend configured blocks non-allowlisted recipients BEFORE generateLink
+    process.env.EMAIL_ISOLATION_MODE = "allowlist";
+    process.env.EMAIL_QA_ALLOWLIST = "@slotwise.invalid";
+    process.env.RESEND_API_KEY = "re_test_dummy_key";
+    process.env.RESEND_FROM_EMAIL = "Slotwise Staging <staging@sandbox-mail.example>";
+
+    const suBlocked = await signupRoute.POST(
+      makeReq({
+        fullName: "External User",
+        email: "external@external-mail.example",
+        password: "Password123!",
+        confirmPassword: "Password123!",
+      }),
+    );
+    const rpBlocked = await resetRoute.POST(
+      makeReq({ email: "external@external-mail.example" }),
+    );
+    const rvBlocked = await resendRoute.POST(
+      makeReq({ email: "external@external-mail.example" }),
+    );
+    assert.equal(suBlocked.status, 403);
+    assert.equal(rpBlocked.status, 403);
+    assert.equal(rvBlocked.status, 403);
+    assert.equal(counters.generateLink, 0);
+    assert.equal(counters.resendFetch, 0);
+
+    // Case 4: allowlist permits eligible @slotwise.invalid addresses via isolated Resend path
+    const suOk = await signupRoute.POST(
+      makeReq({
+        fullName: "QA User",
+        email: "qa@slotwise.invalid",
+        password: "Password123!",
+        confirmPassword: "Password123!",
+      }),
+    );
+    assert.equal(suOk.status, 200);
+    assert.equal(counters.generateLink, 1);
+    assert.equal(counters.resendFetch, 1);
+
+    // Password reset keeps generic anti-enumeration 200 for nonexistent allowlisted user
+    const rpNonExistent = await resetRoute.POST(
+      makeReq({ email: "nonexistent@slotwise.invalid" }),
+    );
+    assert.equal(rpNonExistent.status, 200);
+    const rpExistent = await resetRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rpExistent.status, 200);
+    assert.equal(counters.resendFetch, 2);
+
+    // Verification resend delivers for unconfirmed user, skips generateLink for already-confirmed user with identical 200
+    const rvOk = await resendRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rvOk.status, 200);
+    assert.equal(counters.resendFetch, 3);
+
+    counters.authUserRow = {
+      id: "usr-confirmed-1",
+      email: "qa@slotwise.invalid",
+      email_confirmed_at: "2026-12-28T00:00:00Z",
+    };
+    const rvConfirmed = await resendRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rvConfirmed.status, 200);
+    assert.equal(counters.resendFetch, 3);
+
+    // Authenticated session email mismatch is rejected 403
+    counters.sessionUserEmail = "other-qa@slotwise.invalid";
+    const rvMismatch = await resendRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rvMismatch.status, 403);
+    counters.sessionUserEmail = null;
+
+    // Rate limit enforcement
+    counters.rateLimitMode = "deny";
+    const rvRateLimited = await resendRoute.POST(
+      makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rvRateLimited.status, 429);
+  } finally {
+    process.env = envBackup;
+  }
+});
+
+function createPhase2Q4AAuthHarness(initialState = {}) {
+  const realResend = loadTsModule("src/lib/email/resend.ts", {});
+  const realRateLimit = loadTsModule("src/lib/auth/rate-limit.ts", {
+    "@/lib/supabase/admin": { createSupabaseAdminClient: () => ({}) },
+  });
+
+  const state = {
+    generateLinkCalls: 0,
+    serverSignUpCalls: 0,
+    serverResetCalls: 0,
+    serverResendCalls: 0,
+    resendFetchCalls: 0,
+    capturedResendRequests: [],
+    resendHttpStatus: 200,
+    resendErrorPayload: { message: "Resend upstream error" },
+    rateLimitAllow: true,
+    sessionUserEmail: null,
+    capturedIlikePatterns: [],
+    profiles: [
+      {
+        id: "usr-unconfirmed-1",
+        full_name: "Unconfirmed QA",
+        email: "qa@slotwise.invalid",
+      },
+      {
+        id: "usr-confirmed-1",
+        full_name: "Confirmed QA",
+        email: "confirmed@slotwise.invalid",
+      },
+      {
+        id: "usr-orphan-1",
+        full_name: "Orphan QA",
+        email: "orphan@slotwise.invalid",
+      },
+    ],
+    authUsersById: {
+      "usr-unconfirmed-1": {
+        id: "usr-unconfirmed-1",
+        email: "qa@slotwise.invalid",
+        email_confirmed_at: null,
+      },
+      "usr-confirmed-1": {
+        id: "usr-confirmed-1",
+        email: "confirmed@slotwise.invalid",
+        email_confirmed_at: "2026-12-20T00:00:00.000Z",
+      },
+      // usr-orphan-1 intentionally missing
+    },
+    ...initialState,
+  };
+
+  const fetchImpl = async (url, init) => {
+    state.resendFetchCalls += 1;
+    const rawBody = typeof init?.body === "string" ? init.body : "{}";
+    let parsedBody = {};
+    try {
+      parsedBody = JSON.parse(rawBody);
+    } catch {
+      parsedBody = {};
+    }
+    state.capturedResendRequests.push({
+      url: String(url),
+      method: init?.method ?? "GET",
+      body: parsedBody,
+    });
+
+    if (state.resendHttpStatus >= 200 && state.resendHttpStatus < 300) {
+      return new Response(
+        JSON.stringify({ id: `re_qa_${state.resendFetchCalls}` }),
+        { status: state.resendHttpStatus, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify(state.resendErrorPayload), {
+      status: state.resendHttpStatus,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const wrappedResend = {
+    ...realResend,
+    sendEmailWithResend: async (input, config = {}) =>
+      realResend.sendEmailWithResend(input, {
+        ...config,
+        fetchImpl,
+      }),
+  };
+
+  const adminMock = {
+    auth: {
+      admin: {
+        generateLink: async ({ type, email }) => {
+          state.generateLinkCalls += 1;
+          return {
+            data: {
+              properties: {
+                action_link: `https://osnbqmlbvivqtsnwtlla.supabase.co/auth/v1/verify?token=tok_${state.generateLinkCalls}&type=${type}`,
+                hashed_token: `hash_${state.generateLinkCalls}`,
+              },
+              user: { id: "usr-generated-1", email },
+            },
+            error: null,
+          };
+        },
+        getUserById: async (userId) => ({
+          data: {
+            user: Object.prototype.hasOwnProperty.call(state.authUsersById, userId)
+              ? state.authUsersById[userId]
+              : null,
+          },
+          error: null,
+        }),
+      },
+    },
+    from: (table) => {
+      if (table !== "profiles") {
+        return {};
+      }
+      return {
+        select: () => ({
+          ilike: (column, pattern) => ({
+            maybeSingle: async () => {
+              const rawPattern = String(pattern ?? "");
+              state.capturedIlikePatterns.push(rawPattern);
+              const matches = state.profiles.filter((row) =>
+                matchesPostgresIlike(String(row[column] ?? ""), rawPattern),
+              );
+              if (matches.length > 1) {
+                return {
+                  data: null,
+                  error: {
+                    code: "PGRST116",
+                    message: "JSON object requested, multiple (or no) rows returned",
+                  },
+                };
+              }
+              return { data: matches[0] ?? null, error: null };
+            },
+          }),
+        }),
+      };
+    },
+  };
+
+  const serverMock = {
+    auth: {
+      getUser: async () => ({
+        data: {
+          user: state.sessionUserEmail
+            ? { id: "usr-session-1", email: state.sessionUserEmail }
+            : null,
+        },
+        error: null,
+      }),
+      signUp: async () => {
+        state.serverSignUpCalls += 1;
+        return { data: { user: { id: "usr-default-1" } }, error: null };
+      },
+      resetPasswordForEmail: async () => {
+        state.serverResetCalls += 1;
+        return { data: {}, error: null };
+      },
+      resend: async () => {
+        state.serverResendCalls += 1;
+        return { data: {}, error: null };
+      },
+    },
+  };
+
+  const mocks = {
+    "@/lib/supabase/admin": { createSupabaseAdminClient: () => adminMock },
+    "@/lib/supabase/server": {
+      createSupabaseServerClient: async () => serverMock,
+    },
+    "@/lib/email/resend": wrappedResend,
+    "@/lib/auth/rate-limit": {
+      ...realRateLimit,
+      resolveRequiredClientIp: () => ({ ip: "203.0.113.10", ipHash: "ip_hash_qa" }),
+      enforceRateLimits: async () => {
+        if (!state.rateLimitAllow) {
+          return {
+            allowed: false,
+            retryAfterSeconds: 60,
+            response: new Response(JSON.stringify({ error: "Too many requests" }), {
+              status: 429,
+              headers: { "Content-Type": "application/json" },
+            }),
+          };
+        }
+        return { allowed: true, retryAfterSeconds: 0 };
+      },
+    },
+  };
+
+  const signupRoute = loadTsModule("src/app/api/v1/auth/signup/route.ts", mocks);
+  const resetRoute = loadTsModule("src/app/api/v1/auth/reset-password/route.ts", mocks);
+  const resendRoute = loadTsModule(
+    "src/app/api/v1/auth/resend-verification/route.ts",
+    mocks,
+  );
+
+  const makeReq = (body) =>
+    new Request("https://slotwise-staging.vercel.app/api/v1/auth", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-forwarded-for": "203.0.113.10",
+      },
+      body: JSON.stringify(body),
+    });
+
+  return { state, realResend, signupRoute, resetRoute, resendRoute, makeReq };
+}
+
+function applyGenuineProdEnv(overrides = {}) {
+  const baseProd = {
+    NODE_ENV: "production",
+    VERCEL_ENV: "production",
+    VERCEL_TARGET_ENV: "production",
+    VERCEL_GIT_COMMIT_REF: "main",
+    VERCEL_URL: "slotwise.app",
+    VERCEL_PROJECT_PRODUCTION_URL: "slotwise.app",
+    VERCEL_PROJECT_ID: "prj_prod_real_slotwise",
+    SLOTWISE_ENV: "production",
+    NEXT_PUBLIC_APP_URL: "https://slotwise.app",
+    NEXT_PUBLIC_SUPABASE_URL: "https://ebxsmlcukmywxjsvjuzi.supabase.co",
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_prod_mock_only",
+    EMAIL_ISOLATION_MODE: "off",
+    EMAIL_QA_ALLOWLIST: "",
+    EMAIL_QA_REDIRECT_TO: "",
+    RESEND_API_KEY: "",
+    RESEND_FROM_EMAIL: "",
+    RESEND_FROM_NAME: "",
+    ...overrides,
+  };
+  for (const [k, v] of Object.entries(baseProd)) {
+    process.env[k] = v;
+  }
+}
+
+test("Phase 2Q.4A (Section 3.D & 5): URL hostname parsing, contradictory signals, and lookalike domain hardening", () => {
+  const realResend = loadTsModule("src/lib/email/resend.ts", {});
+  const prodBase = {
+    mode: "off",
+    qaRedirectTo: null,
+    vercelEnv: "production",
+    vercelTargetEnv: "production",
+    vercelGitCommitRef: "main",
+    vercelUrl: "slotwise.app",
+    vercelProjectProductionUrl: "slotwise.app",
+    vercelProjectId: "prj_prod_real_slotwise",
+    slotwiseEnv: "production",
+    nodeEnv: "production",
+    appUrl: "https://slotwise.app",
+    supabaseUrl: "https://ebxsmlcukmywxjsvjuzi.supabase.co",
+  };
+
+  assert.equal(realResend.detectEnvironmentClass(prodBase), "production");
+  assert.equal(
+    realResend.preflightEmailDelivery(
+      { to: "real@example.com" },
+      { isolation: prodBase },
+    ).allowed,
+    true,
+  );
+
+  // VERCEL_URL and VERCEL_PROJECT_PRODUCTION_URL staging hostnames always force non_production
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      vercelUrl: "slotwise-staging-abc123.vercel.app",
+    }),
+    "non_production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      vercelProjectProductionUrl: "slotwise-staging.vercel.app",
+    }),
+    "non_production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      vercelUrl: "preview.slotwise-staging.vercel.app",
+    }),
+    "non_production",
+  );
+
+  // Custom domain paired with staging VERCEL_PROJECT_ID fails closed to non_production
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://book.custom-clinic.example",
+      vercelUrl: "book.custom-clinic.example",
+      vercelProjectProductionUrl: "book.custom-clinic.example",
+      vercelProjectId: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT",
+    }),
+    "non_production",
+  );
+  // Same custom domain with verified production signals remains production
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://book.custom-clinic.example",
+      vercelUrl: "book.custom-clinic.example",
+      vercelProjectProductionUrl: "book.custom-clinic.example",
+    }),
+    "production",
+  );
+
+  // Contradictory single signals fail closed
+  for (const contradictory of [
+    { vercelEnv: "preview" },
+    { vercelTargetEnv: "preview" },
+    { vercelGitCommitRef: "staging" },
+    { slotwiseEnv: "staging" },
+    { nodeEnv: "development" },
+    { supabaseUrl: "https://osnbqmlbvivqtsnwtlla.supabase.co" },
+    { supabaseUrl: "" },
+    { appUrl: "http://localhost:3000" },
+    { vercelUrl: "127.0.0.1:3000" },
+  ]) {
+    assert.equal(
+      realResend.detectEnvironmentClass({ ...prodBase, ...contradictory }),
+      "non_production",
+    );
+  }
+
+  // Malformed URLs fail closed to non_production
+  for (const malformed of [
+    { appUrl: "not a valid url :::" },
+    { appUrl: "javascript:alert(1)" },
+    { vercelUrl: "://bad-host" },
+    { vercelProjectProductionUrl: "https://[bad-ipv6" },
+  ]) {
+    assert.equal(
+      realResend.detectEnvironmentClass({ ...prodBase, ...malformed }),
+      "non_production",
+    );
+  }
+
+  // Query string or path containing "slotwise-staging" on a genuine production host is NOT misclassified
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://slotwise.app/dashboard?next=slotwise-staging",
+    }),
+    "production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://slotwise.app/slotwise-staging/callback",
+    }),
+    "production",
+  );
+
+  // Malicious lookalike hostname containing "slotwise-staging" inside another domain:
+  // 1) Does not falsely spoof staging hostname logic on its own
+  // 2) Cannot bypass staging project/branch/Supabase isolation or missing production signals
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://not-slotwise-staging.attacker.example",
+      vercelProjectId: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT",
+    }),
+    "non_production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://evil-slotwise-staging.example.com",
+      vercelEnv: "",
+      vercelTargetEnv: "",
+      slotwiseEnv: "",
+    }),
+    "non_production",
+  );
+  // 3) Even on lookalike host string without staging signals, genuine prod host parser ignores substring spoofing
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://evil-slotwise-staging.example.com",
+    }),
+    "production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://slotwise-staging.evil.com",
+      supabaseUrl: "https://osnbqmlbvivqtsnwtlla.supabase.co",
+    }),
+    "non_production",
+  );
+});
+
+test("Phase 2Q.4A (Section 3.A): Production supabase_default routing, contradictory-signal blocking & zero fallback on Resend failure", async () => {
+  const envBackup = { ...process.env };
+  try {
+    // 1. Valid production without Resend credentials uses server-side supabase_default
+    const prodHarness = createPhase2Q4AAuthHarness();
+    applyGenuineProdEnv();
+
+    const suProd = await prodHarness.signupRoute.POST(
+      prodHarness.makeReq({
+        email: "new.prod.user@example.com",
+        password: "StrongPassword123!",
+        confirmPassword: "StrongPassword123!",
+        fullName: "Prod User",
+      }),
+    );
+    assert.equal(suProd.status, 200);
+    assert.equal((await suProd.json()).data.provider, "supabase_default");
+
+    const rpProd = await prodHarness.resetRoute.POST(
+      prodHarness.makeReq({ email: "prod.user@example.com" }),
+    );
+    assert.equal(rpProd.status, 200);
+
+    const rvProd = await prodHarness.resendRoute.POST(
+      prodHarness.makeReq({ email: "prod.user@example.com" }),
+    );
+    assert.equal(rvProd.status, 200);
+
+    assert.equal(prodHarness.state.serverSignUpCalls, 1);
+    assert.equal(prodHarness.state.serverResetCalls, 1);
+    assert.equal(prodHarness.state.serverResendCalls, 1);
+    assert.equal(prodHarness.state.generateLinkCalls, 0);
+    assert.equal(prodHarness.state.resendFetchCalls, 0);
+
+    // 2. Any single contradictory production signal blocks supabase_default with 503
+    for (const contradiction of [
+      { VERCEL_GIT_COMMIT_REF: "staging" },
+      { VERCEL_PROJECT_ID: "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT" },
+      { NEXT_PUBLIC_SUPABASE_URL: "" },
+      { VERCEL_TARGET_ENV: "preview" },
+    ]) {
+      const blockedHarness = createPhase2Q4AAuthHarness();
+      applyGenuineProdEnv(contradiction);
+
+      const sRes = await blockedHarness.signupRoute.POST(
+        blockedHarness.makeReq({
+          email: "blocked@example.com",
+          password: "StrongPassword123!",
+          confirmPassword: "StrongPassword123!",
+          fullName: "Blocked User",
+        }),
+      );
+      const rRes = await blockedHarness.resetRoute.POST(
+        blockedHarness.makeReq({ email: "blocked@example.com" }),
+      );
+      const vRes = await blockedHarness.resendRoute.POST(
+        blockedHarness.makeReq({ email: "blocked@example.com" }),
+      );
+
+      assert.equal(sRes.status, 503);
+      assert.equal(rRes.status, 503);
+      assert.equal(vRes.status, 503);
+      assert.equal(blockedHarness.state.serverSignUpCalls, 0);
+      assert.equal(blockedHarness.state.serverResetCalls, 0);
+      assert.equal(blockedHarness.state.serverResendCalls, 0);
+      assert.equal(blockedHarness.state.generateLinkCalls, 0);
+      assert.equal(blockedHarness.state.resendFetchCalls, 0);
+    }
+
+    // 3. Failed Resend request under production NEVER falls back to supabase_default
+    const failHarness = createPhase2Q4AAuthHarness({ resendHttpStatus: 502 });
+    applyGenuineProdEnv({
+      RESEND_API_KEY: "re_prod_mock_only",
+      RESEND_FROM_EMAIL: "noreply@slotwise.app",
+      RESEND_FROM_NAME: "Slotwise",
+    });
+
+    const suFail = await failHarness.signupRoute.POST(
+      failHarness.makeReq({
+        email: "fail.resend@example.com",
+        password: "StrongPassword123!",
+        confirmPassword: "StrongPassword123!",
+        fullName: "Resend Fail",
+      }),
+    );
+    assert.equal(suFail.status, 502);
+
+    const rpFail = await failHarness.resetRoute.POST(
+      failHarness.makeReq({ email: "fail.resend@example.com" }),
+    );
+    assert.equal(rpFail.status, 200);
+
+    const rvFail = await failHarness.resendRoute.POST(
+      failHarness.makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rvFail.status, 200);
+
+    assert.equal(failHarness.state.resendFetchCalls, 3);
+    assert.equal(failHarness.state.serverSignUpCalls, 0);
+    assert.equal(failHarness.state.serverResetCalls, 0);
+    assert.equal(failHarness.state.serverResendCalls, 0);
+  } finally {
+    process.env = envBackup;
+  }
+});
+
+test("Phase 2Q.4A (Section 3.B): EMAIL_ISOLATION_MODE=redirect across all Auth routes and fail-closed QA sink checks", async () => {
+  const envBackup = { ...process.env };
+  try {
+    const h = createPhase2Q4AAuthHarness();
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+    process.env.VERCEL_URL = "slotwise-staging.vercel.app";
+    process.env.VERCEL_PROJECT_ID = "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT";
+    process.env.SLOTWISE_ENV = "staging";
+    process.env.NEXT_PUBLIC_APP_URL = "https://slotwise-staging.vercel.app";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://osnbqmlbvivqtsnwtlla.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_staging_mock";
+    process.env.EMAIL_ISOLATION_MODE = "redirect";
+    process.env.EMAIL_QA_REDIRECT_TO = "qa-sink@slotwise.invalid";
+    process.env.RESEND_API_KEY = "re_staging_mock_only";
+    process.env.RESEND_FROM_EMAIL = "no-reply@slotwise.invalid";
+
+    const suRedirect = await h.signupRoute.POST(
+      h.makeReq({
+        email: "real.customer@external-mail.example",
+        password: "StrongPassword123!",
+        confirmPassword: "StrongPassword123!",
+        fullName: "Real Customer",
+      }),
+    );
+    const rpRedirect = await h.resetRoute.POST(
+      h.makeReq({ email: "real.customer@external-mail.example" }),
+    );
+    const rvRedirect = await h.resendRoute.POST(
+      h.makeReq({ email: "qa@slotwise.invalid" }),
+    );
+
+    assert.equal(suRedirect.status, 200);
+    assert.equal(rpRedirect.status, 200);
+    assert.equal(rvRedirect.status, 200);
+    assert.equal(h.state.capturedResendRequests.length, 3);
+    assert.equal(h.state.serverSignUpCalls, 0);
+    assert.equal(h.state.serverResetCalls, 0);
+    assert.equal(h.state.serverResendCalls, 0);
+
+    for (const req of h.state.capturedResendRequests) {
+      assert.deepEqual(req.body.to, ["qa-sink@slotwise.invalid"]);
+      assert.equal(req.body.cc, undefined);
+      assert.equal(req.body.bcc, undefined);
+      assert.equal(req.body.reply_to, undefined);
+      assert.match(req.body.subject, /^\[QA REDIRECT\]/);
+      assert.match(req.body.html, /QA Redirect Notice/i);
+      assert.match(req.body.html, /Original target\(s\):/i);
+      assert.equal(req.body.html.includes("real.customer@external-mail.example"), false);
+      assert.equal(req.body.html.includes("qa@slotwise.invalid"), false);
+    }
+
+    // Missing or invalid EMAIL_QA_REDIRECT_TO fails closed before link generation or fetch
+    for (const badSink of ["", "not-an-email"]) {
+      const failHarness = createPhase2Q4AAuthHarness();
+      process.env.EMAIL_QA_REDIRECT_TO = badSink;
+
+      const sBad = await failHarness.signupRoute.POST(
+        failHarness.makeReq({
+          email: "real.customer@external-mail.example",
+          password: "StrongPassword123!",
+          confirmPassword: "StrongPassword123!",
+          fullName: "Real Customer",
+        }),
+      );
+      const rBad = await failHarness.resetRoute.POST(
+        failHarness.makeReq({ email: "real.customer@external-mail.example" }),
+      );
+      const vBad = await failHarness.resendRoute.POST(
+        failHarness.makeReq({ email: "qa@slotwise.invalid" }),
+      );
+
+      assert.equal(sBad.status, 503);
+      assert.equal(rBad.status, 503);
+      assert.equal(vBad.status, 503);
+      assert.equal(failHarness.state.generateLinkCalls, 0);
+      assert.equal(failHarness.state.resendFetchCalls, 0);
+    }
+  } finally {
+    process.env = envBackup;
+  }
+});
+
+test("Phase 2Q.4A (Section 3.C): Filter-aware resend-verification lookup, normalization, confirmed & orphan edge cases", async () => {
+  const envBackup = { ...process.env };
+  try {
+    const h = createPhase2Q4AAuthHarness();
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+    process.env.VERCEL_URL = "slotwise-staging.vercel.app";
+    process.env.VERCEL_PROJECT_ID = "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT";
+    process.env.SLOTWISE_ENV = "staging";
+    process.env.NEXT_PUBLIC_APP_URL = "https://slotwise-staging.vercel.app";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://osnbqmlbvivqtsnwtlla.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_staging_mock";
+    process.env.EMAIL_ISOLATION_MODE = "allowlist";
+    process.env.EMAIL_QA_ALLOWLIST = "@slotwise.invalid";
+    process.env.EMAIL_QA_REDIRECT_TO = "";
+    process.env.RESEND_API_KEY = "re_staging_mock_only";
+    process.env.RESEND_FROM_EMAIL = "no-reply@slotwise.invalid";
+
+    // 1. Unconfirmed user sends magiclink verification
+    const rUnconfirmed = await h.resendRoute.POST(
+      h.makeReq({ email: "qa@slotwise.invalid" }),
+    );
+    assert.equal(rUnconfirmed.status, 200);
+    assert.equal(h.state.generateLinkCalls, 1);
+    assert.equal(h.state.resendFetchCalls, 1);
+
+    // 2. Duplicate mixed-case + whitespace email normalizes and resolves the same unconfirmed user
+    const rMixed = await h.resendRoute.POST(
+      h.makeReq({ email: "  QA@Slotwise.INVALID  " }),
+    );
+    assert.equal(rMixed.status, 200);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+
+    // 3. Confirmed user returns generic 200 with zero link generation or delivery
+    const rConfirmed = await h.resendRoute.POST(
+      h.makeReq({ email: "confirmed@slotwise.invalid" }),
+    );
+    assert.equal(rConfirmed.status, 200);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+
+    // 4. Nonexistent profile returns generic 200 with zero link generation or delivery
+    const rMissing = await h.resendRoute.POST(
+      h.makeReq({ email: "nonexistent@slotwise.invalid" }),
+    );
+    assert.equal(rMissing.status, 200);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+
+    // 5. Orphan profile (no matching auth user) returns generic 200 cleanly
+    const rOrphan = await h.resendRoute.POST(
+      h.makeReq({ email: "orphan@slotwise.invalid" }),
+    );
+    assert.equal(rOrphan.status, 200);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+
+    // 6. Malformed email returns 400 validation error
+    const rInvalid = await h.resendRoute.POST(
+      h.makeReq({ email: "not-a-valid-email" }),
+    );
+    assert.equal(rInvalid.status, 400);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+  } finally {
+    process.env = envBackup;
+  }
+});
+
+test("Phase 2Q.4A (Section 4): Auth & Account suppression UI regression assertions", () => {
+  const signupSource = fs.readFileSync(
+    path.join(ROOT, "src/components/auth/signup-form.tsx"),
+    "utf8",
+  );
+  const resetSource = fs.readFileSync(
+    path.join(ROOT, "src/components/auth/reset-password-form.tsx"),
+    "utf8",
+  );
+  const loginSource = fs.readFileSync(
+    path.join(ROOT, "src/components/auth/login-form.tsx"),
+    "utf8",
+  );
+  const accountSource = fs.readFileSync(
+    path.join(ROOT, "src/components/account/account-dashboard.tsx"),
+    "utf8",
+  );
+
+  // Zero browser Supabase Auth email trigger calls remain
+  for (const src of [signupSource, resetSource, loginSource, accountSource]) {
+    assert.equal(/supabase\.auth\.(signUp|resetPasswordForEmail|resend)\b/.test(src), false);
+    assert.match(src, /suppressed/);
+  }
+
+  // Distinct non-delivery messaging when email is suppressed
+  assert.match(signupSource, /Email delivery is suppressed in this isolated environment/i);
+  assert.match(
+    signupSource,
+    /No\s+confirmation\s+email\s+or\s+account\s+creation\s+request\s+was\s+sent/i,
+  );
+
+  // Reset password suppressed copy must NOT leak account existence
+  assert.match(
+    resetSource,
+    /Email delivery is suppressed in this isolated environment\. If an account exists for that email, no reset email was sent\./i,
+  );
+
+  // Login and Account verification resend distinguish suppressed delivery
+  assert.match(loginSource, /No external email was sent/i);
+  assert.match(accountSource, /No external email was sent/i);
+});
+
+function matchesPostgresIlike(candidate, pattern) {
+  let regexSource = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "\\" && i + 1 < pattern.length) {
+      const nextCh = pattern[i + 1];
+      regexSource += nextCh.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    } else if (ch === "%") {
+      regexSource += ".*";
+    } else if (ch === "_") {
+      regexSource += ".";
+    } else {
+      regexSource += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  regexSource += "$";
+  return new RegExp(regexSource, "i").test(candidate);
+}
+
+test("Phase 2Q.4C (2Q4B-01): Trailing-dot hostname normalization and multiple trailing dot fail-closed handling", () => {
+  const realResend = loadTsModule("src/lib/email/resend.ts", {});
+  const prodBase = {
+    mode: "off",
+    qaRedirectTo: null,
+    vercelEnv: "production",
+    vercelTargetEnv: "production",
+    vercelGitCommitRef: "main",
+    vercelUrl: "slotwise.app",
+    vercelProjectProductionUrl: "slotwise.app",
+    vercelProjectId: "prj_prod_real_slotwise",
+    slotwiseEnv: "production",
+    nodeEnv: "production",
+    appUrl: "https://slotwise.app",
+    supabaseUrl: "https://ebxsmlcukmywxjsvjuzi.supabase.co",
+  };
+
+  // Single trailing dot on staging hostname classifies as non_production
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://slotwise-staging.vercel.app.",
+    }),
+    "non_production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      vercelUrl: "preview.slotwise-staging.vercel.app.",
+    }),
+    "non_production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "http://localhost.:3000",
+    }),
+    "non_production",
+  );
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "http://[::1]:3000",
+    }),
+    "non_production",
+  );
+
+  // Valid single trailing dot FQDN on genuine production hostname remains production
+  assert.equal(
+    realResend.detectEnvironmentClass({
+      ...prodBase,
+      appUrl: "https://slotwise.app.",
+      vercelUrl: "slotwise.app.",
+      vercelProjectProductionUrl: "slotwise.app.",
+    }),
+    "production",
+  );
+
+  // Multiple trailing dots fail closed to non_production
+  for (const multiDot of [
+    { appUrl: "https://slotwise-staging.vercel.app.." },
+    { appUrl: "https://slotwise.app.." },
+    { vercelUrl: "slotwise.app.." },
+    { vercelProjectProductionUrl: "slotwise.app.." },
+  ]) {
+    assert.equal(
+      realResend.detectEnvironmentClass({ ...prodBase, ...multiDot }),
+      "non_production",
+    );
+  }
+});
+
+test("Phase 2Q.4C (2Q4B-02 & 2Q4B-03): Escaped SQL ILIKE wildcard protection and harness rate-limit enforcement", async () => {
+  const envBackup = { ...process.env };
+  try {
+    const h = createPhase2Q4AAuthHarness({
+      profiles: [
+        {
+          id: "usr-wildcard-1",
+          full_name: "Wildcard Neighbor",
+          email: "janexdoe@slotwise.invalid",
+        },
+        {
+          id: "usr-confirmed-1",
+          full_name: "Confirmed QA",
+          email: "confirmed_user@slotwise.invalid",
+        },
+        {
+          id: "usr-orphan-1",
+          full_name: "Orphan QA",
+          email: "orphan_user@slotwise.invalid",
+        },
+      ],
+      authUsersById: {
+        "usr-wildcard-1": {
+          id: "usr-wildcard-1",
+          email: "janexdoe@slotwise.invalid",
+          email_confirmed_at: null,
+        },
+        "usr-confirmed-1": {
+          id: "usr-confirmed-1",
+          email: "confirmed_user@slotwise.invalid",
+          email_confirmed_at: "2026-12-20T00:00:00.000Z",
+        },
+      },
+    });
+
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+    process.env.VERCEL_URL = "slotwise-staging.vercel.app";
+    process.env.VERCEL_PROJECT_ID = "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT";
+    process.env.SLOTWISE_ENV = "staging";
+    process.env.NEXT_PUBLIC_APP_URL = "https://slotwise-staging.vercel.app";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://osnbqmlbvivqtsnwtlla.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_staging_mock";
+    process.env.EMAIL_ISOLATION_MODE = "allowlist";
+    process.env.EMAIL_QA_ALLOWLIST = "@slotwise.invalid";
+    process.env.EMAIL_QA_REDIRECT_TO = "";
+    process.env.RESEND_API_KEY = "re_staging_mock_only";
+    process.env.RESEND_FROM_EMAIL = "no-reply@slotwise.invalid";
+
+    // 1. Requesting jane_doe@slotwise.invalid when ONLY janexdoe@slotwise.invalid exists
+    //    must escape '_' and send ZERO emails instead of wildcard-matching janexdoe.
+    const rUnderscoreAbsent = await h.resendRoute.POST(
+      h.makeReq({ email: "jane_doe@slotwise.invalid" }),
+    );
+    assert.equal(rUnderscoreAbsent.status, 200);
+    assert.equal(h.state.capturedIlikePatterns[0], "jane\\_doe@slotwise.invalid");
+    assert.equal(h.state.generateLinkCalls, 0);
+    assert.equal(h.state.resendFetchCalls, 0);
+
+    // 2. When literal Jane_Doe profile IS present alongside janexdoe, mixed-case query resolves ONLY Jane_Doe
+    h.state.profiles.push({
+      id: "usr-underscore-1",
+      full_name: "Jane Underscore",
+      email: "Jane_Doe@slotwise.invalid",
+    });
+    h.state.authUsersById["usr-underscore-1"] = {
+      id: "usr-underscore-1",
+      email: "Jane_Doe@slotwise.invalid",
+      email_confirmed_at: null,
+    };
+
+    const rUnderscoreMixed = await h.resendRoute.POST(
+      h.makeReq({ email: "  JANE_DOE@Slotwise.INVALID " }),
+    );
+    assert.equal(rUnderscoreMixed.status, 200);
+    assert.equal(h.state.generateLinkCalls, 1);
+    assert.equal(h.state.resendFetchCalls, 1);
+    assert.deepEqual(h.state.capturedResendRequests[0].body.to, [
+      "Jane_Doe@slotwise.invalid",
+    ]);
+
+    // 3. janexdoe@slotwise.invalid resolves strictly to janexdoe
+    const rNeighbor = await h.resendRoute.POST(
+      h.makeReq({ email: "janexdoe@slotwise.invalid" }),
+    );
+    assert.equal(rNeighbor.status, 200);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+    assert.deepEqual(h.state.capturedResendRequests[1].body.to, [
+      "janexdoe@slotwise.invalid",
+    ]);
+
+    // 4. Confirmed, orphan, and nonexistent underscore addresses trigger zero deliveries
+    for (const addr of [
+      "confirmed_user@slotwise.invalid",
+      "orphan_user@slotwise.invalid",
+      "missing_user@slotwise.invalid",
+    ]) {
+      const res = await h.resendRoute.POST(h.makeReq({ email: addr }));
+      assert.equal(res.status, 200);
+    }
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+
+    // 5. '%' and '\\' addresses rejected by validator return 400 before DB/provider execution
+    for (const specialAddr of [
+      "jane%doe@slotwise.invalid",
+      "jane\\doe@slotwise.invalid",
+    ]) {
+      const res = await h.resendRoute.POST(h.makeReq({ email: specialAddr }));
+      assert.equal(res.status, 400);
+    }
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+
+    // 6. Rate-limit mock in createPhase2Q4AAuthHarness enforces HTTP 429 cleanly (2Q4B-03)
+    h.state.rateLimitAllow = false;
+    const suLimited = await h.signupRoute.POST(
+      h.makeReq({
+        fullName: "Rate Limited",
+        email: "limited@slotwise.invalid",
+        password: "StrongPassword123!",
+        confirmPassword: "StrongPassword123!",
+      }),
+    );
+    const rpLimited = await h.resetRoute.POST(
+      h.makeReq({ email: "limited@slotwise.invalid" }),
+    );
+    const rvLimited = await h.resendRoute.POST(
+      h.makeReq({ email: "limited@slotwise.invalid" }),
+    );
+    assert.equal(suLimited.status, 429);
+    assert.equal(rpLimited.status, 429);
+    assert.equal(rvLimited.status, 429);
+    assert.equal(h.state.generateLinkCalls, 2);
+    assert.equal(h.state.resendFetchCalls, 2);
+  } finally {
+    process.env = envBackup;
+  }
+});

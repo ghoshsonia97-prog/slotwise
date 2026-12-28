@@ -85,23 +85,33 @@ export function LoginForm({ nextPath, initialError }: LoginFormProps) {
     setIsResending(true);
     setResendMessage(null);
 
-    const supabase = createSupabaseBrowserClient();
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email: needsVerificationEmail,
-      options: {
-        emailRedirectTo: safeNext
-          ? `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`
-          : `${window.location.origin}/auth/callback`,
-      },
-    });
-
-    setIsResending(false);
-    if (error) {
+    try {
+      const response = await fetch("/api/v1/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: needsVerificationEmail,
+          ...(safeNext ? { next: safeNext } : {}),
+        }),
+      });
+      const json = await response.json().catch(() => null);
+      setIsResending(false);
+      if (!response.ok) {
+        setServerError(
+          json?.error?.message ??
+            "Unable to resend verification email right now.",
+        );
+        return;
+      }
+      setResendMessage(
+        json?.data?.suppressed
+          ? "Verification email delivery is suppressed in this isolated environment. No external email was sent."
+          : "A new verification link has been sent to your email.",
+      );
+    } catch {
+      setIsResending(false);
       setServerError("Unable to resend verification email right now.");
-      return;
     }
-    setResendMessage("A new verification link has been sent to your email.");
   }
 
   return (

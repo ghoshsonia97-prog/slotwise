@@ -6,13 +6,14 @@ import {
   resolveRequiredClientIp,
 } from "@/lib/auth/rate-limit";
 import {
-  isResendConfigured,
+  preflightEmailDelivery,
   sendEmailWithResend,
 } from "@/lib/email/resend";
 import { sanitizeNextPath } from "@/lib/auth/redirect";
 import { renderAuthVerificationEmail } from "@/lib/email/templates";
 import { getPublicEnv } from "@/schemas/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { signupSchema } from "@/schemas/auth";
 
 export async function POST(request: NextRequest) {
@@ -56,8 +57,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!isResendConfigured()) {
-    return apiSuccess({ provider: "supabase_default" });
+  const preflight = preflightEmailDelivery({ to: parsed.data.email });
+  if (!preflight.allowed) {
+    return apiError(preflight.errorCode, preflight.error, preflight.httpStatus);
   }
 
   const emailHash = hashRateLimitValue(parsed.data.email);
@@ -76,7 +78,52 @@ export async function POST(request: NextRequest) {
     return emailLimit.response;
   }
 
+  if (preflight.deliveryMode === "suppressed") {
+    return apiSuccess({
+      provider: "resend_isolated",
+      verificationSent: false,
+      suppressed: true,
+    });
+  }
+
   const appUrl = getPublicEnv().NEXT_PUBLIC_APP_URL.replace(/\/+$/, "");
+  const verifyNext = sanitizeNextPath(
+    typeof (body as { next?: unknown })?.next === "string"
+      ? (body as { next: string }).next
+      : undefined,
+    "/account",
+  );
+
+  if (preflight.deliveryMode === "supabase_default") {
+    const supabase = await createSupabaseServerClient();
+    const { data, error } = await supabase.auth.signUp({
+      email: parsed.data.email,
+      password: parsed.data.password,
+      options: {
+        data: { full_name: parsed.data.fullName },
+        emailRedirectTo: `${appUrl}/auth/callback?next=${encodeURIComponent(verifyNext)}`,
+      },
+    });
+
+    if (error) {
+      return apiError("BAD_REQUEST", error.message, 400);
+    }
+
+    if (data.user && data.user.identities && data.user.identities.length === 0) {
+      return apiError(
+        "SLOT_CONFLICT",
+        "An account with this email already exists. Please sign in or reset your password.",
+        409,
+      );
+    }
+
+    return apiSuccess({
+      provider: "supabase_default",
+      verificationSent: !data.session,
+      sessionEstablished: Boolean(data.session),
+    });
+  }
+
   const { data: linkData, error: linkErr } =
     await admin.auth.admin.generateLink({
       type: "signup",
@@ -104,12 +151,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const verifyNext = sanitizeNextPath(
-    typeof (body as { next?: unknown })?.next === "string"
-      ? (body as { next: string }).next
-      : undefined,
-    "/account",
-  );
   const verifyUrl = `${appUrl}/auth/callback?token_hash=${encodeURIComponent(
     linkData.properties.hashed_token,
   )}&type=signup&next=${encodeURIComponent(verifyNext)}`;
@@ -137,7 +178,8 @@ export async function POST(request: NextRequest) {
   }
 
   return apiSuccess({
-    provider: "resend",
-    verificationSent: true,
+    provider: delivery.provider,
+    verificationSent: !delivery.suppressed,
+    suppressed: Boolean(delivery.suppressed),
   });
 }

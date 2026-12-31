@@ -1,9 +1,11 @@
 import type { NextRequest } from "next/server";
 import {
   apiError,
+  apiPrivateSuccess,
   apiSuccess,
   formatFieldValidationSummary,
 } from "@/lib/api-response";
+import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
   resolveRequiredClientIp,
@@ -81,13 +83,38 @@ export async function GET(
       "id, name, slug, timezone, slot_interval_minutes, min_booking_notice_minutes, max_booking_advance_days",
     );
 
-  const { data: business, error: bizError } = await (isUuid
+  const { data: publicBusiness, error: bizError } = await (isUuid
     ? bizQuery.eq("id", slugOrId)
     : bizQuery.eq("slug", slugOrId)
   ).maybeSingle();
 
   if (bizError) {
     return apiError("INTERNAL_ERROR", "Unable to load business availability.", 500);
+  }
+
+  let business = publicBusiness;
+  let isPrivateMemberLookup = false;
+  let memberClient: Awaited<ReturnType<typeof createSupabaseServerClient>> | null = null;
+
+  // Permit authorized members of an unpublished active business to look up slots
+  // for dashboard rescheduling (matching reschedule_appointment RPC rules).
+  if (!business && isUuid) {
+    const memberAccess = await requireApiBusinessAccess(slugOrId, {
+      requireActiveBusiness: true,
+    });
+    if (!memberAccess.errorResponse && memberAccess.business && memberAccess.supabase) {
+      business = {
+        id: memberAccess.business.id,
+        name: memberAccess.business.name,
+        slug: memberAccess.business.slug,
+        timezone: memberAccess.business.timezone,
+        slot_interval_minutes: memberAccess.business.slot_interval_minutes,
+        min_booking_notice_minutes: memberAccess.business.min_booking_notice_minutes,
+        max_booking_advance_days: memberAccess.business.max_booking_advance_days,
+      };
+      isPrivateMemberLookup = true;
+      memberClient = memberAccess.supabase;
+    }
   }
 
   if (
@@ -120,8 +147,9 @@ export async function GET(
   const dayOfWeek = getDayOfWeekFromIsoDate(date);
   const { startIso, endIso } = getLocalDayUtcBounds(date, business.timezone);
 
+  const readClient = memberClient ?? supabase;
   const [serviceRes, hoursRes, closureRes, staffRes] = await Promise.all([
-    supabase
+    readClient
       .from("services")
       .select(
         "id, name, duration_minutes, buffer_before_minutes, buffer_after_minutes, mode, is_active",
@@ -130,22 +158,28 @@ export async function GET(
       .eq("business_id", business.id)
       .eq("is_active", true)
       .maybeSingle(),
-    supabase
+    readClient
       .from("business_hours")
       .select("is_closed, open_time, close_time")
       .eq("business_id", business.id)
       .eq("day_of_week", dayOfWeek)
       .maybeSingle(),
-    supabase
+    readClient
       .from("business_closures")
       .select("id")
       .eq("business_id", business.id)
       .eq("closure_date", date)
       .maybeSingle(),
-    supabase
-      .from("public_business_staff")
-      .select("id, display_name")
-      .eq("business_id", business.id),
+    isPrivateMemberLookup
+      ? readClient
+          .from("business_members")
+          .select("id, display_name")
+          .eq("business_id", business.id)
+          .eq("is_active", true)
+      : supabase
+          .from("public_business_staff")
+          .select("id, display_name")
+          .eq("business_id", business.id),
   ]);
 
   if (serviceRes.error || hoursRes.error || closureRes.error || staffRes.error) {
@@ -265,10 +299,12 @@ export async function GET(
     staffIdFilter: staffId ?? null,
   });
 
-  return apiSuccess({
+  const payload = {
     date,
     timezone: business.timezone,
     isClosed: Boolean(closureRes.data) || Boolean(hoursRes.data?.is_closed),
     slots,
-  });
+  };
+
+  return isPrivateMemberLookup ? apiPrivateSuccess(payload) : apiSuccess(payload);
 }

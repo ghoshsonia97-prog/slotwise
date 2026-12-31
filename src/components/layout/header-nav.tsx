@@ -16,6 +16,17 @@ export function HeaderNav() {
   const [signingOut, setSigningOut] = useState(false);
   const [hasBusinessAccess, setHasBusinessAccess] = useState(false);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setMobileOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
+
   const isAdmin = user?.app_metadata?.platform_role === "admin";
 
   useEffect(() => {
@@ -157,7 +168,12 @@ export function HeaderNav() {
       </button>
 
       {mobileOpen && (
-        <div className="absolute left-0 right-0 top-16 z-40 border-b border-border bg-card px-4 py-4 shadow-md md:hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation"
+          className="absolute left-0 right-0 top-16 z-40 border-b border-border bg-card px-4 py-4 shadow-md md:hidden"
+        >
           <div className="flex flex-col gap-2">
             <Link
               href="/#directory"

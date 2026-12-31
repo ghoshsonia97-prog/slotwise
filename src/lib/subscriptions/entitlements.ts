@@ -1,4 +1,7 @@
-import { getLocalIsoDate } from "@/lib/domain/availability";
+import {
+  getLocalIsoDate,
+  localMinutesToUtcDate,
+} from "@/lib/domain/availability";
 import { isSubscriptionBillingEnabled } from "@/schemas/server-env";
 import type {
   AnalyticsTier,
@@ -180,6 +183,12 @@ export function resolveEffectivePlan(params: {
   }
 
   if (subscription.status === "active") {
+    if (
+      subscription.current_period_end &&
+      new Date(subscription.current_period_end).getTime() <= nowMs
+    ) {
+      return { effectivePlan: starterPlan, inGracePeriod: false };
+    }
     return { effectivePlan: assignedPlan, inGracePeriod: false };
   }
 
@@ -286,7 +295,12 @@ export async function loadBusinessSubscriptionOverview(
   const billingEnabled = isSubscriptionBillingEnabled();
   const now = new Date();
   const localToday = getLocalIsoDate(businessTimezone, now);
-  const monthStartIso = `${localToday.slice(0, 7)}-01T00:00:00.000Z`;
+  const monthStartIso =
+    localMinutesToUtcDate(
+      `${localToday.slice(0, 7)}-01`,
+      0,
+      businessTimezone,
+    )?.toISOString() ?? `${localToday.slice(0, 7)}-01T00:00:00.000Z`;
 
   const [
     settingsRes,

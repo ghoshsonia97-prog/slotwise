@@ -1,4 +1,4 @@
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function POST() {
@@ -6,8 +6,8 @@ export async function POST() {
   const { error } = await supabase.auth.signOut();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to sign out.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to sign out.", 500);
   }
 
-  return apiSuccess({ signedOut: true });
+  return apiPrivateSuccess({ signedOut: true });
 }

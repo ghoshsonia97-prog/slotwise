@@ -20,7 +20,10 @@ import {
   loadBusinessEnhancedAnalytics,
   loadBusinessOperationalAnalytics,
 } from "@/lib/subscriptions/analytics";
-import { loadBusinessSubscriptionOverview } from "@/lib/subscriptions/entitlements";
+import {
+  hasAnalyticsTierAccess,
+  loadBusinessSubscriptionOverview,
+} from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const metadata: Metadata = {
@@ -217,6 +220,13 @@ async function BusinessOverviewContent({
     };
   });
 
+  const analyticsLockedByPlan = Boolean(
+    isOwner &&
+      subscriptionOverview?.schemaReady &&
+      subscriptionOverview.settings.enforce_plan_limits &&
+      !hasAnalyticsTierAccess(subscriptionOverview.entitlements, "standard"),
+  );
+
   return (
     <DashboardShell
       business={business}
@@ -228,6 +238,7 @@ async function BusinessOverviewContent({
         business={business}
         categoryName={categoryRes.data?.name ?? null}
         isOwner={membership.role === "owner"}
+        analyticsLockedByPlan={analyticsLockedByPlan}
         stats={{
           totalAppointments: totalRes.count ?? 0,
           todayAppointments: todayRes.count ?? 0,

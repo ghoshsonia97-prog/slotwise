@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { connection } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { verifyCronRequest } from "@/lib/auth/cron";
 import { cleanupExpiredRateLimitsSafely } from "@/lib/auth/rate-limit";
 import { expireUnpaidAppointmentsSafely } from "@/lib/payments/checkout-service";
@@ -28,7 +28,7 @@ async function handleRemindersCron(request: NextRequest) {
       expireUnpaidAppointmentsSafely(admin),
       expireBusinessSubscriptionsSafely(rawAdmin),
     ]);
-    return apiSuccess({
+    return apiPrivateSuccess({
       ...summary,
       rateLimitBucketsPurged,
       expiredPaymentHoldsReleased,
@@ -36,7 +36,7 @@ async function handleRemindersCron(request: NextRequest) {
     });
   } catch (err) {
     console.error("[cron/reminders] Failed:", err);
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Failed to execute appointment reminder job.",
       500,

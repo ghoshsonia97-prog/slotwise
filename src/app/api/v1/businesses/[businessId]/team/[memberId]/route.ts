@@ -1,6 +1,10 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
+import {
+  evaluateStaffSeatQuota,
+  loadBusinessSubscriptionOverview,
+} from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { uuidSchema } from "@/schemas/common";
 import { updateTeamMemberSchema } from "@/schemas/team";
@@ -12,7 +16,7 @@ export async function PATCH(
   const { businessId, memberId } = await context.params;
   const validMember = uuidSchema.safeParse(memberId);
   if (!validMember.success) {
-    return apiError("BAD_REQUEST", "Invalid member identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid member identifier.", 400);
   }
 
   const { user, supabase, business, errorResponse } =
@@ -25,12 +29,12 @@ export async function PATCH(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = updateTeamMemberSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid member update payload.",
       400,
@@ -38,7 +42,46 @@ export async function PATCH(
     );
   }
 
+  const admin = createSupabaseAdminClient();
   const d = parsed.data;
+
+  // Enforce team seat quotas before reactivating a deactivated member.
+  if (d.isActive === true) {
+    const { data: currentMember, error: currentErr } = await supabase
+      .from("business_members")
+      .select("id, is_active")
+      .eq("id", validMember.data)
+      .eq("business_id", business.id)
+      .maybeSingle();
+
+    if (currentErr) {
+      return apiPrivateError("INTERNAL_ERROR", "Unable to inspect team member.", 500);
+    }
+    if (!currentMember) {
+      return apiPrivateError("NOT_FOUND", "Team member not found.", 404);
+    }
+    if (!currentMember.is_active) {
+      const subOverview = await loadBusinessSubscriptionOverview(
+        admin,
+        business.id,
+        business.owner_id,
+        business.timezone,
+      );
+      const seatQuota = evaluateStaffSeatQuota({
+        entitlements: subOverview.entitlements,
+        activeStaffCount: subOverview.usage.activeStaffCount,
+        enforcePlanLimits: subOverview.settings.enforce_plan_limits,
+      });
+      if (!seatQuota.allowed) {
+        return apiPrivateError(
+          "POLICY_VIOLATION",
+          `Your ${subOverview.effectivePlan.name} plan allows up to ${seatQuota.limit} active team member(s). Upgrade your plan before reactivating additional staff.`,
+          403,
+        );
+      }
+    }
+  }
+
   const updateFields = {
     ...(d.displayName !== undefined ? { display_name: d.displayName } : {}),
     ...(d.jobTitle !== undefined ? { job_title: d.jobTitle } : {}),
@@ -63,16 +106,15 @@ export async function PATCH(
 
   if (error) {
     if (error.code === "42501" || error.code === "23514") {
-      return apiError("FORBIDDEN", error.message, 403);
+      return apiPrivateError("FORBIDDEN", error.message, 403);
     }
-    return apiError("INTERNAL_ERROR", "Unable to update team member.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to update team member.", 500);
   }
 
   if (!updated) {
-    return apiError("NOT_FOUND", "Team member not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Team member not found.", 404);
   }
 
-  const admin = createSupabaseAdminClient();
   await admin.from("audit_logs").insert({
     business_id: business.id,
     actor_id: user.id,
@@ -85,7 +127,7 @@ export async function PATCH(
     },
   });
 
-  return apiSuccess({ member: updated });
+  return apiPrivateSuccess({ member: updated });
 }
 
 export async function DELETE(
@@ -95,7 +137,7 @@ export async function DELETE(
   const { businessId, memberId } = await context.params;
   const validMember = uuidSchema.safeParse(memberId);
   if (!validMember.success) {
-    return apiError("BAD_REQUEST", "Invalid member identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid member identifier.", 400);
   }
 
   const { user, supabase, business, errorResponse } =
@@ -114,20 +156,20 @@ export async function DELETE(
 
   if (error) {
     if (error.code === "42501" || error.code === "23514") {
-      return apiError("FORBIDDEN", error.message, 403);
+      return apiPrivateError("FORBIDDEN", error.message, 403);
     }
     if (error.code === "23503") {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         "This team member has existing appointments or queue records. Deactivate them instead of removing.",
         409,
       );
     }
-    return apiError("INTERNAL_ERROR", "Unable to remove team member.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to remove team member.", 500);
   }
 
   if (!deleted) {
-    return apiError("NOT_FOUND", "Team member not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Team member not found.", 404);
   }
 
   const admin = createSupabaseAdminClient();
@@ -140,5 +182,5 @@ export async function DELETE(
     metadata: { role: deleted.role },
   });
 
-  return apiSuccess({ deletedId: deleted.id });
+  return apiPrivateSuccess({ deletedId: deleted.id });
 }

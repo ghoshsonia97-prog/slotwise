@@ -6,6 +6,12 @@ import {
   type OutboxProcessSummary,
   type SendEmailFn,
 } from "@/lib/notifications/outbox";
+import {
+  DEFAULT_BILLING_SETTINGS,
+  FALLBACK_STARTER_PLAN,
+  mapPlanRow,
+  resolveEffectivePlan,
+} from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/types/database";
 
@@ -72,6 +78,7 @@ async function enqueueWindowReminders(
     .eq("status", "confirmed")
     .gte("start_at", rangeStartIso)
     .lte("start_at", rangeEndIso)
+    .order("start_at", { ascending: true })
     .limit(500);
 
   if (error) {
@@ -136,9 +143,59 @@ async function enqueueWindowReminders(
     (customerProfiles ?? []).map((p) => [p.id, p.email_reminders_enabled]),
   );
 
+  // Enforce automated_reminders entitlement when enforce_plan_limits is active.
+  const reminderAllowedByBiz = new Map<string, boolean>();
+  try {
+    const billingSettingsRes = await admin
+      .from("platform_billing_settings")
+      .select("enforce_plan_limits")
+      .eq("id", true)
+      .maybeSingle();
+
+    const enforcePlanLimits = Boolean(
+      billingSettingsRes?.data?.enforce_plan_limits ??
+        DEFAULT_BILLING_SETTINGS.enforce_plan_limits,
+    );
+
+    if (enforcePlanLimits && businessIds.length > 0) {
+      const [plansRes, subsRes] = await Promise.all([
+        admin.from("subscription_plans").select("*").eq("is_active", true),
+        admin
+          .from("business_subscriptions")
+          .select("*")
+          .in("business_id", businessIds),
+      ]);
+      const plans = (plansRes.data ?? []).map(mapPlanRow);
+      const plansById = new Map(plans.map((p) => [p.id, p]));
+      const starterPlan =
+        plans.find((p) => p.slug === "starter") ?? FALLBACK_STARTER_PLAN;
+      const subsByBiz = new Map(
+        (subsRes.data ?? []).map((s) => [s.business_id, s]),
+      );
+      for (const bId of businessIds) {
+        const sub = subsByBiz.get(bId) ?? null;
+        const { effectivePlan } = resolveEffectivePlan({
+          subscription: sub,
+          plansById,
+          starterPlan,
+        });
+        reminderAllowedByBiz.set(
+          bId,
+          Boolean(effectivePlan.entitlements.automated_reminders),
+        );
+      }
+    }
+  } catch {
+    // Allow fallback cleanly when subscription tables are unavailable in isolated environments
+  }
+
   for (const apt of appointments) {
     const biz = bizMap.get(apt.business_id);
     if (!biz || biz.status !== "active") {
+      counters.skippedOptOut += 1;
+      continue;
+    }
+    if (reminderAllowedByBiz.get(biz.id) === false) {
       counters.skippedOptOut += 1;
       continue;
     }

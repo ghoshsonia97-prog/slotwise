@@ -163,8 +163,12 @@ export async function PATCH(
     input.brandColor !== undefined ||
     input.storefrontTagline !== undefined ||
     input.storefrontLayout !== undefined;
+  const hasReminderEnablement =
+    input.sendCustomer24hReminder === true ||
+    input.sendCustomer1hReminder === true ||
+    input.notifyOwnerUpcomingReminder === true;
 
-  if (hasBrandingUpdates) {
+  if (hasBrandingUpdates || hasReminderEnablement) {
     const overview = await loadBusinessSubscriptionOverview(
       admin,
       business.id,
@@ -172,6 +176,7 @@ export async function PATCH(
       business.timezone,
     );
     if (
+      hasBrandingUpdates &&
       overview.schemaReady &&
       overview.settings.enforce_plan_limits &&
       !overview.entitlements.custom_branding
@@ -179,6 +184,18 @@ export async function PATCH(
       return apiError(
         "POLICY_VIOLATION",
         "Custom storefront branding requires a Professional or higher subscription plan.",
+        403,
+      );
+    }
+    if (
+      hasReminderEnablement &&
+      overview.schemaReady &&
+      overview.settings.enforce_plan_limits &&
+      !overview.entitlements.automated_reminders
+    ) {
+      return apiError(
+        "POLICY_VIOLATION",
+        "Automated appointment reminder emails require a Professional or higher subscription plan.",
         403,
       );
     }

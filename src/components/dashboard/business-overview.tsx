@@ -71,6 +71,7 @@ interface BusinessOverviewProps {
   business: Tables<"businesses">;
   categoryName: string | null;
   isOwner: boolean;
+  analyticsLockedByPlan?: boolean;
   stats: OverviewStats;
   activityChart: ActivityDayPoint[];
   upcomingAppointments: UpcomingAppointmentPreview[];
@@ -100,6 +101,7 @@ export function BusinessOverview({
   business,
   categoryName,
   isOwner,
+  analyticsLockedByPlan = false,
   stats,
   activityChart,
   upcomingAppointments,
@@ -352,8 +354,28 @@ export function BusinessOverview({
       </div>
 
       {/* Enhanced Business Analytics (revenue metrics gated to Owners) */}
-      {enhancedAnalytics && (
-        <EnhancedAnalyticsSection analytics={enhancedAnalytics} isOwner={isOwner} />
+      {analyticsLockedByPlan ? (
+        <Card className="border-border bg-card">
+          <CardContent className="flex flex-col justify-between gap-3 py-5 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-foreground">
+                Enhanced Booking &amp; Revenue Analytics
+              </p>
+              <p className="text-xs text-muted-foreground">
+                6-month volume trends, repeat-customer metrics, and collected-revenue charts require a Professional or higher subscription plan.
+              </p>
+            </div>
+            <Button variant="outline" size="sm" asChild className="shrink-0">
+              <Link href={`/dashboard/${business.id}/billing`}>
+                Upgrade in Billing
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        enhancedAnalytics && (
+          <EnhancedAnalyticsSection analytics={enhancedAnalytics} isOwner={isOwner} />
+        )
       )}
 
       {/* Upcoming Appointments & Business Profile Summary */}

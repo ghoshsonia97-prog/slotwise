@@ -35,6 +35,10 @@ export async function generateMetadata({
   }
   return {
     title: "Booking Pass",
+    robots: {
+      index: false,
+      follow: false,
+    },
   };
 }
 

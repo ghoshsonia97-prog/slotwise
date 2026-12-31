@@ -1,14 +1,32 @@
 import type { Metadata } from "next";
 import { ToastProvider } from "@/components/ui/toast";
+import { getPublicEnv } from "@/schemas/env";
 import "./globals.css";
 
+const appUrl = getPublicEnv().NEXT_PUBLIC_APP_URL;
+
 export const metadata: Metadata = {
+  metadataBase: new URL(appUrl),
   title: {
     default: "Slotwise — Every appointment, beautifully organized",
     template: "%s | Slotwise",
   },
   description:
     "Discover verified local businesses, book conflict-free appointments, and manage schedules effortlessly with Slotwise.",
+  openGraph: {
+    type: "website",
+    siteName: "Slotwise",
+    title: "Slotwise — Every appointment, beautifully organized",
+    description:
+      "Discover verified local businesses, book conflict-free appointments, and manage schedules effortlessly with Slotwise.",
+    url: "/",
+  },
+  twitter: {
+    card: "summary",
+    title: "Slotwise — Every appointment, beautifully organized",
+    description:
+      "Discover verified local businesses, book conflict-free appointments, and manage schedules effortlessly with Slotwise.",
+  },
 };
 
 const THEME_INIT_SCRIPT = `

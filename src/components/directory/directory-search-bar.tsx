@@ -16,7 +16,13 @@ export function DirectorySearchBar({
   selectedCategorySlug,
 }: DirectorySearchBarProps) {
   const router = useRouter();
+  const [prevInitialQuery, setPrevInitialQuery] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
+
+  if (prevInitialQuery !== initialQuery) {
+    setPrevInitialQuery(initialQuery);
+    setQuery(initialQuery);
+  }
 
   function navigateWithQuery(nextQuery: string, nextCategory: string) {
     const params = new URLSearchParams();

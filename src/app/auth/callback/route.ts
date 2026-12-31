@@ -28,7 +28,9 @@ export async function GET(request: NextRequest) {
   if (code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error) {
-      return NextResponse.redirect(`${origin}${nextPath}`);
+      const res = NextResponse.redirect(`${origin}${nextPath}`);
+      res.headers.set("Cache-Control", "private, no-store");
+      return res;
     }
   } else if (
     tokenHash &&
@@ -40,11 +42,15 @@ export async function GET(request: NextRequest) {
       token_hash: tokenHash,
     });
     if (!error) {
-      return NextResponse.redirect(`${origin}${nextPath}`);
+      const res = NextResponse.redirect(`${origin}${nextPath}`);
+      res.headers.set("Cache-Control", "private, no-store");
+      return res;
     }
   }
 
-  return NextResponse.redirect(
+  const res = NextResponse.redirect(
     `${origin}/auth/login?error=verification_failed`,
   );
+  res.headers.set("Cache-Control", "private, no-store");
+  return res;
 }

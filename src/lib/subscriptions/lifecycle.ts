@@ -177,6 +177,19 @@ export async function changeBusinessSubscriptionPlan(
         })
         .eq("id", subRow.id);
 
+      const { data: openInvs } = await adminClient
+        .from("subscription_invoices")
+        .select("id")
+        .eq("business_id", params.businessId)
+        .eq("subscription_id", subRow.id)
+        .eq("status", "open");
+      for (const openInv of openInvs ?? []) {
+        await adminClient
+          .from("subscription_invoices")
+          .update({ status: "void" })
+          .eq("id", openInv.id);
+      }
+
       await adminClient.from("audit_logs").insert({
         business_id: params.businessId,
         actor_id: params.actorId,
@@ -212,6 +225,19 @@ export async function changeBusinessSubscriptionPlan(
         expired_at: null,
       })
       .eq("id", subRow.id);
+
+    const { data: openInvs } = await adminClient
+      .from("subscription_invoices")
+      .select("id")
+      .eq("business_id", params.businessId)
+      .eq("subscription_id", subRow.id)
+      .eq("status", "open");
+    for (const openInv of openInvs ?? []) {
+      await adminClient
+        .from("subscription_invoices")
+        .update({ status: "void" })
+        .eq("id", openInv.id);
+    }
 
     await adminClient.from("audit_logs").insert({
       business_id: params.businessId,
@@ -259,7 +285,7 @@ export async function changeBusinessSubscriptionPlan(
   const reusedInvoice = Boolean(existingInvoice);
 
   if (!reusedInvoice) {
-    // Insert invoice BEFORE updating pending_plan_id so an invoice failure never mutates subscription state
+    // Insert invoice BEFORE mutating subscription or closing older open invoices
     const { data: invoiceRow, error: invErr } = await adminClient
       .from("subscription_invoices")
       .insert({
@@ -289,6 +315,21 @@ export async function changeBusinessSubscriptionPlan(
     }
     resolvedInvoiceId = invoiceRow.id;
     resolvedInvoiceNumber = invoiceRow.invoice_number;
+
+    const { data: openInvs } = await adminClient
+      .from("subscription_invoices")
+      .select("id")
+      .eq("business_id", params.businessId)
+      .eq("subscription_id", subRow.id)
+      .eq("status", "open");
+    for (const openInv of openInvs ?? []) {
+      if (openInv.id !== resolvedInvoiceId) {
+        await adminClient
+          .from("subscription_invoices")
+          .update({ status: "void" })
+          .eq("id", openInv.id);
+      }
+    }
   }
 
   const { error: subUpdErr } = await adminClient

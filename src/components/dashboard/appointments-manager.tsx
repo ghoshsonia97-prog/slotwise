@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   CalendarClock,
@@ -47,7 +47,10 @@ import {
   isPendingPaymentStatus,
   type UIAppointmentStatus,
 } from "@/lib/constants/business";
-import type { AvailabilitySlot } from "@/lib/domain/availability";
+import {
+  getLocalIsoDate,
+  type AvailabilitySlot,
+} from "@/lib/domain/availability";
 import type { AppointmentStatus } from "@/types/database";
 
 export interface DashboardAppointmentRow {
@@ -154,12 +157,31 @@ export function AppointmentsManager({
   const [selectedNewSlot, setSelectedNewSlot] = useState<AvailabilitySlot | null>(null);
   const [rescheduleError, setRescheduleError] = useState<string | null>(null);
   const [rescheduling, setRescheduling] = useState(false);
+  const appointmentsAbortRef = useRef<AbortController | null>(null);
+  const appointmentsReqIdRef = useRef(0);
+  const rescheduleAbortRef = useRef<AbortController | null>(null);
+  const rescheduleReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      appointmentsAbortRef.current?.abort();
+      rescheduleAbortRef.current?.abort();
+    };
+  }, []);
 
   async function loadAppointments(
     nextFilter: FilterTab,
     nextDate: string,
     nextPage: number = 1,
   ) {
+    appointmentsAbortRef.current?.abort();
+    const controller = new AbortController();
+    appointmentsAbortRef.current = controller;
+    const reqId = ++appointmentsReqIdRef.current;
+
     setFilter(nextFilter);
     setDateFilter(nextDate);
     setErrorMsg(null);
@@ -177,8 +199,10 @@ export function AppointmentsManager({
 
       const response = await fetch(
         `/api/v1/businesses/${businessId}/appointments?${params.toString()}`,
+        { signal: controller.signal },
       );
       const json = await response.json().catch(() => null);
+      if (!mountedRef.current || reqId !== appointmentsReqIdRef.current) return;
       if (!response.ok) {
         setErrorMsg(json?.error?.message ?? "Unable to load appointments.");
         return;
@@ -190,10 +214,20 @@ export function AppointmentsManager({
       if (json.data.pagination) {
         setPagination(json.data.pagination);
       }
-    } catch {
-      setErrorMsg("Network error while loading appointments.");
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
+      if (mountedRef.current && reqId === appointmentsReqIdRef.current) {
+        setErrorMsg("Network error while loading appointments.");
+      }
     } finally {
-      setLoadingFilter(false);
+      if (mountedRef.current && reqId === appointmentsReqIdRef.current) {
+        setLoadingFilter(false);
+      }
     }
   }
 
@@ -201,6 +235,11 @@ export function AppointmentsManager({
     serviceId: string,
     targetDate: string,
   ) {
+    rescheduleAbortRef.current?.abort();
+    const controller = new AbortController();
+    rescheduleAbortRef.current = controller;
+    const reqId = ++rescheduleReqIdRef.current;
+
     setLoadingRescheduleSlots(true);
     setRescheduleError(null);
     setSelectedNewSlot(null);
@@ -211,8 +250,10 @@ export function AppointmentsManager({
       });
       const res = await fetch(
         `/api/v1/businesses/${businessId}/availability?${params.toString()}`,
+        { signal: controller.signal },
       );
       const json = await res.json().catch(() => null);
+      if (!mountedRef.current || reqId !== rescheduleReqIdRef.current) return;
       if (!res.ok) {
         setRescheduleSlots([]);
         setRescheduleError(
@@ -221,16 +262,26 @@ export function AppointmentsManager({
         return;
       }
       setRescheduleSlots(json?.data?.slots ?? []);
-    } catch {
-      setRescheduleSlots([]);
-      setRescheduleError("Network error while checking available slots.");
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        return;
+      }
+      if (mountedRef.current && reqId === rescheduleReqIdRef.current) {
+        setRescheduleSlots([]);
+        setRescheduleError("Network error while checking available slots.");
+      }
     } finally {
-      setLoadingRescheduleSlots(false);
+      if (mountedRef.current && reqId === rescheduleReqIdRef.current) {
+        setLoadingRescheduleSlots(false);
+      }
     }
   }
 
   function openRescheduleDialog(apt: DashboardAppointmentRow) {
-    const initialIsoDate = apt.start_at.slice(0, 10);
+    const initialIsoDate = getLocalIsoDate(timezone, new Date(apt.start_at));
     setRescheduleTarget(apt);
     setRescheduleDate(initialIsoDate);
     setRescheduleSlots([]);
@@ -322,7 +373,7 @@ export function AppointmentsManager({
         description: `Status changed to ${getAppointmentStatusBadge(status).label}.`,
         variant: "success",
       });
-      await loadAppointments(filter, dateFilter);
+      await loadAppointments(filter, dateFilter, pagination.page);
       router.refresh();
     } catch {
       const msg = "Network error while updating appointment.";

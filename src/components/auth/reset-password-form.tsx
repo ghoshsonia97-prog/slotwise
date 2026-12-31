@@ -194,6 +194,20 @@ export function ResetPasswordForm({ mode }: ResetPasswordFormProps) {
                 "Update password"
               )}
             </Button>
+            <div className="flex items-center justify-between gap-2 text-center text-xs text-muted-foreground">
+              <Link
+                href="/auth/reset"
+                className="font-medium text-primary hover:underline"
+              >
+                Request a new reset link
+              </Link>
+              <Link
+                href="/auth/login"
+                className="font-medium text-primary hover:underline"
+              >
+                Back to sign in
+              </Link>
+            </div>
           </CardFooter>
         </form>
       </Card>

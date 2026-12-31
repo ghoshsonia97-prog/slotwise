@@ -132,6 +132,18 @@ export function StorefrontView({
       ? business.brand_color
       : null;
 
+  const brandForeground = (() => {
+    if (!safeBrandColor) return null;
+    const r = Number.parseInt(safeBrandColor.slice(1, 3), 16) / 255;
+    const g = Number.parseInt(safeBrandColor.slice(3, 5), 16) / 255;
+    const b = Number.parseInt(safeBrandColor.slice(5, 7), 16) / 255;
+    const toLinear = (c: number) =>
+      c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    const lum =
+      0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    return lum > 0.42 ? "#111827" : "#FFFFFF";
+  })();
+
   const isCompactLayout = business.storefront_layout === "compact";
 
   return (
@@ -142,6 +154,9 @@ export function StorefrontView({
           ? ({
               "--brand-accent": safeBrandColor,
               "--primary": safeBrandColor,
+              ...(brandForeground
+                ? { "--primary-foreground": brandForeground }
+                : {}),
               "--ring": safeBrandColor,
             } as React.CSSProperties)
           : undefined

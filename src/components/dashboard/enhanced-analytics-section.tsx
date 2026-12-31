@@ -213,7 +213,15 @@ export function EnhancedAnalyticsSection({
                         axisLine={false}
                         tickLine={false}
                       />
-                      <Tooltip />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "var(--card)",
+                          borderColor: "var(--border)",
+                          borderRadius: "0.5rem",
+                          fontSize: "12px",
+                          color: "var(--foreground)",
+                        }}
+                      />
                       <Bar
                         dataKey="completed"
                         name="Completed"
@@ -256,7 +264,15 @@ export function EnhancedAnalyticsSection({
                           axisLine={false}
                           tickLine={false}
                         />
-                        <Tooltip />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: "var(--card)",
+                            borderColor: "var(--border)",
+                            borderRadius: "0.5rem",
+                            fontSize: "12px",
+                            color: "var(--foreground)",
+                          }}
+                        />
                         <Legend wrapperStyle={{ fontSize: "11px" }} />
                         <Line
                           type="monotone"

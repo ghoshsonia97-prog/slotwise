@@ -150,6 +150,10 @@ export function TeamManager({
       });
       await refreshTeam();
       router.refresh();
+    } catch {
+      const msg = "Network error while sending invitation.";
+      setErrorMsg(msg);
+      toast({ title: "Invite failed", description: msg, variant: "error" });
     } finally {
       setInviting(false);
     }
@@ -157,9 +161,17 @@ export function TeamManager({
 
   async function handleCopyInviteUrl() {
     if (!latestAcceptUrl) return;
-    await navigator.clipboard.writeText(latestAcceptUrl);
-    setCopiedUrl(true);
-    setTimeout(() => setCopiedUrl(false), 2000);
+    try {
+      await navigator.clipboard.writeText(latestAcceptUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      toast({
+        title: "Copy failed",
+        description: "Unable to access clipboard. Copy the link manually.",
+        variant: "error",
+      });
+    }
   }
 
   async function handleRevokeInvite(inviteId: string) {
@@ -181,6 +193,10 @@ export function TeamManager({
       toast({ title: "Invitation revoked", variant: "success" });
       await refreshTeam();
       router.refresh();
+    } catch {
+      const msg = "Network error while revoking invitation.";
+      setErrorMsg(msg);
+      toast({ title: "Revoke failed", description: msg, variant: "error" });
     } finally {
       setRevokingInviteId(null);
     }
@@ -223,6 +239,10 @@ export function TeamManager({
       setEditingMember(null);
       await refreshTeam();
       router.refresh();
+    } catch {
+      const msg = "Network error while saving team member.";
+      setErrorMsg(msg);
+      toast({ title: "Save failed", description: msg, variant: "error" });
     } finally {
       setSavingMemberId(null);
     }
@@ -251,6 +271,10 @@ export function TeamManager({
       });
       await refreshTeam();
       router.refresh();
+    } catch {
+      const msg = "Network error while removing team member.";
+      setErrorMsg(msg);
+      toast({ title: "Removal failed", description: msg, variant: "error" });
     } finally {
       setRemovingMemberId(null);
     }
@@ -282,6 +306,10 @@ export function TeamManager({
       });
       await refreshTeam();
       router.refresh();
+    } catch {
+      const msg = "Network error while updating member status.";
+      setErrorMsg(msg);
+      toast({ title: "Update failed", description: msg, variant: "error" });
     } finally {
       setSavingMemberId(null);
     }

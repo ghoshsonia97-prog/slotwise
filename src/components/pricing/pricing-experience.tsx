@@ -237,7 +237,9 @@ export function PricingExperience({
                             : "Get Started"
                           : hasBusiness
                             ? `Switch to ${plan.name}`
-                            : `Start ${settings.default_trial_days}-Day Trial`}
+                            : plan.slug === "professional"
+                              ? `Start ${settings.default_trial_days}-Day Trial`
+                              : `Select ${plan.name}`}
                       <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                     </Link>
                   </Button>

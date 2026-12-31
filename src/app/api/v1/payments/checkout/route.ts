@@ -13,6 +13,10 @@ import {
   upsertGuestCancelCookieTokens,
 } from "@/lib/payments/guest-cancel";
 import { asPaymentAdminBridge } from "@/lib/payments/types";
+import {
+  evaluateMonthlyAppointmentQuota,
+  loadBusinessSubscriptionOverview,
+} from "@/lib/subscriptions/entitlements";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { paymentCheckoutSchema } from "@/schemas/payment";
@@ -113,6 +117,45 @@ export async function POST(request: NextRequest) {
   if (!targetLimit.allowed && targetLimit.response) {
     targetLimit.response.headers.set("Cache-Control", "private, no-store");
     return targetLimit.response;
+  }
+
+  // Enforce monthly booking quota on new paid reservations (exempting idempotent retries).
+  if (typeof admin.from === "function") {
+    const paymentAdmin = asPaymentAdminBridge(admin);
+    const [{ data: existingOrder }, { data: fullBiz }] = await Promise.all([
+      paymentAdmin
+        .from("payment_orders")
+        .select("id")
+        .eq("business_id", input.businessId)
+        .eq("idempotency_key", input.idempotencyKey)
+        .maybeSingle(),
+      admin
+        .from("businesses")
+        .select("owner_id, timezone")
+        .eq("id", input.businessId)
+        .maybeSingle(),
+    ]);
+
+    if (!existingOrder && fullBiz) {
+      const subOverview = await loadBusinessSubscriptionOverview(
+        admin,
+        input.businessId,
+        fullBiz.owner_id,
+        fullBiz.timezone,
+      );
+      const apptQuota = evaluateMonthlyAppointmentQuota({
+        entitlements: subOverview.entitlements,
+        monthlyAppointments: subOverview.usage.monthlyAppointments,
+        enforcePlanLimits: subOverview.settings.enforce_plan_limits,
+      });
+      if (!apptQuota.allowed) {
+        return apiPrivateError(
+          "POLICY_VIOLATION",
+          "This business has reached its monthly booking allowance on its current plan.",
+          409,
+        );
+      }
+    }
   }
 
   try {

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import {
   buildBookingPassIpRule,
   isValidBookingPassToken,
@@ -19,6 +19,7 @@ export async function GET(
     request.headers,
   );
   if (ipErrorResponse || !ipHash) {
+    ipErrorResponse?.headers.set("Cache-Control", "private, no-store");
     return ipErrorResponse!;
   }
 
@@ -27,12 +28,13 @@ export async function GET(
     adminClient: admin,
   });
   if (!ipLimit.allowed && ipLimit.response) {
+    ipLimit.response.headers.set("Cache-Control", "private, no-store");
     return ipLimit.response;
   }
 
   const { checkinToken } = await context.params;
   if (!isValidBookingPassToken(checkinToken)) {
-    return apiError("BAD_REQUEST", "Invalid booking reference token.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid booking reference token.", 400);
   }
 
   const { data: apt, error } = await admin
@@ -44,11 +46,11 @@ export async function GET(
     .maybeSingle();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to load booking pass.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load booking pass.", 500);
   }
 
   if (!apt || isPendingPaymentStatus(apt.status)) {
-    return apiError("NOT_FOUND", "Booking pass not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Booking pass not found.", 404);
   }
 
   const { data: business } = await admin
@@ -57,7 +59,7 @@ export async function GET(
     .eq("id", apt.business_id)
     .maybeSingle();
 
-  const response = apiSuccess({
+  return apiPrivateSuccess({
     pass: {
       bookingCode: apt.booking_code,
       status: apt.status,
@@ -72,6 +74,4 @@ export async function GET(
       business: business ?? null,
     },
   });
-  response.headers.set("Cache-Control", "private, no-store");
-  return response;
 }

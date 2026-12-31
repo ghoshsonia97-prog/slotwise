@@ -441,6 +441,11 @@ export function ServicesManager({
                   type="number"
                   {...register("bufferBeforeMinutes")}
                 />
+                {errors.bufferBeforeMinutes && (
+                  <p className="text-xs text-destructive">
+                    {errors.bufferBeforeMinutes.message}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="svc-buf-after">Buffer after</Label>
@@ -449,6 +454,11 @@ export function ServicesManager({
                   type="number"
                   {...register("bufferAfterMinutes")}
                 />
+                {errors.bufferAfterMinutes && (
+                  <p className="text-xs text-destructive">
+                    {errors.bufferAfterMinutes.message}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -508,6 +518,11 @@ export function ServicesManager({
                 <option value="appointment_only">Appointments only</option>
                 <option value="queue_only">Walk-in queue only</option>
               </select>
+              {errors.mode && (
+                <p className="text-xs text-destructive">
+                  {errors.mode.message}
+                </p>
+              )}
             </div>
 
             <DialogFooter>

@@ -407,6 +407,9 @@ export function BookingWidget({
       setLoadingSlots(true);
       setSlotsError(null);
       if (filtersChanged) {
+        setStep((prev) =>
+          prev === "details" || prev === "review" ? "schedule" : prev,
+        );
         setSelectedSlot(null);
         setValue("startAt", "");
         setActiveHold(null);
@@ -1108,7 +1111,24 @@ export function BookingWidget({
           </div>
         )}
 
-        <form onSubmit={handleSubmit(onConfirmBooking)} noValidate>
+        <form
+          onSubmit={(e) => {
+            if (step === "schedule") {
+              e.preventDefault();
+              if (selectedSlot && !requiresSignInBlock) {
+                handleContinueToDetails();
+              }
+              return;
+            }
+            if (step === "details") {
+              e.preventDefault();
+              void handleProceedToReview();
+              return;
+            }
+            return handleSubmit(onConfirmBooking)(e);
+          }}
+          noValidate
+        >
           {step === "schedule" && (
             <div className="space-y-5">
               <div className="grid gap-4 sm:grid-cols-2">

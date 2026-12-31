@@ -1,5 +1,6 @@
+import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import {
   enforceRateLimits,
   hashRateLimitValue,
@@ -43,12 +44,12 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = resetPasswordRequestSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Enter a valid email address.",
       400,
@@ -57,7 +58,11 @@ export async function POST(request: NextRequest) {
 
   const preflight = preflightEmailDelivery({ to: parsed.data.email });
   if (!preflight.allowed) {
-    return apiError(preflight.errorCode, preflight.error, preflight.httpStatus);
+    return apiPrivateError(
+      preflight.errorCode,
+      preflight.error,
+      preflight.httpStatus,
+    );
   }
 
   const emailHash = hashRateLimitValue(parsed.data.email);
@@ -77,7 +82,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (preflight.deliveryMode === "suppressed") {
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "resend_isolated",
       sent: true,
       suppressed: true,
@@ -92,7 +97,7 @@ export async function POST(request: NextRequest) {
     await supabase.auth.resetPasswordForEmail(parsed.data.email, {
       redirectTo,
     });
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "supabase_default",
       sent: true,
     });
@@ -107,7 +112,7 @@ export async function POST(request: NextRequest) {
 
   // Always return a generic success message to prevent account enumeration.
   if (linkErr || !linkData?.properties?.hashed_token) {
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "resend",
       sent: true,
     });
@@ -122,15 +127,19 @@ export async function POST(request: NextRequest) {
     actionUrl: resetUrl,
   });
 
-  await sendEmailWithResend({
+  const delivery = await sendEmailWithResend({
     to: parsed.data.email,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
-    idempotencyKey: `auth-reset:${emailHash}:${Math.floor(Date.now() / 60_000)}`,
+    idempotencyKey: `auth-reset:${emailHash}:${crypto.randomUUID()}`,
   });
 
-  return apiSuccess({
+  if (!delivery.ok) {
+    console.error("[auth/reset-password] Delivery failed:", delivery.error);
+  }
+
+  return apiPrivateSuccess({
     provider: "resend",
     sent: true,
   });

@@ -1,5 +1,6 @@
+import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import {
   enforceRateLimits,
   hashRateLimitValue,
@@ -44,12 +45,12 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = signupSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid signup details.",
       400,
@@ -59,7 +60,11 @@ export async function POST(request: NextRequest) {
 
   const preflight = preflightEmailDelivery({ to: parsed.data.email });
   if (!preflight.allowed) {
-    return apiError(preflight.errorCode, preflight.error, preflight.httpStatus);
+    return apiPrivateError(
+      preflight.errorCode,
+      preflight.error,
+      preflight.httpStatus,
+    );
   }
 
   const emailHash = hashRateLimitValue(parsed.data.email);
@@ -79,7 +84,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (preflight.deliveryMode === "suppressed") {
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "resend_isolated",
       verificationSent: false,
       suppressed: true,
@@ -106,18 +111,18 @@ export async function POST(request: NextRequest) {
     });
 
     if (error) {
-      return apiError("BAD_REQUEST", error.message, 400);
+      return apiPrivateError("BAD_REQUEST", error.message, 400);
     }
 
     if (data.user && data.user.identities && data.user.identities.length === 0) {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         "An account with this email already exists. Please sign in or reset your password.",
         409,
       );
     }
 
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "supabase_default",
       verificationSent: !data.session,
       sessionEstablished: Boolean(data.session),
@@ -138,13 +143,13 @@ export async function POST(request: NextRequest) {
   if (linkErr || !linkData?.properties?.hashed_token) {
     const msg = linkErr?.message?.toLowerCase() ?? "";
     if (msg.includes("already") || msg.includes("registered")) {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         "An account with this email already exists. Please sign in or reset your password.",
         409,
       );
     }
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to generate verification email right now.",
       500,
@@ -166,18 +171,18 @@ export async function POST(request: NextRequest) {
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
-    idempotencyKey: `auth-signup:${emailHash}:${Math.floor(Date.now() / 60_000)}`,
+    idempotencyKey: `auth-signup:${emailHash}:${crypto.randomUUID()}`,
   });
 
   if (!delivery.ok) {
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Account created, but verification email delivery failed. Try resending from your account.",
       502,
     );
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     provider: delivery.provider,
     verificationSent: !delivery.suppressed,
     suppressed: Boolean(delivery.suppressed),

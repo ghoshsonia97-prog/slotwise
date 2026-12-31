@@ -1,5 +1,6 @@
+import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import {
   enforceRateLimits,
   hashRateLimitValue,
@@ -48,12 +49,12 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = resendVerificationSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Enter a valid email address.",
       400,
@@ -71,7 +72,7 @@ export async function POST(request: NextRequest) {
       user?.email &&
       user.email.trim().toLowerCase() !== normalizedEmail
     ) {
-      return apiError(
+      return apiPrivateError(
         "FORBIDDEN",
         "You can only request verification for your signed-in account email.",
         403,
@@ -83,7 +84,11 @@ export async function POST(request: NextRequest) {
 
   const preflight = preflightEmailDelivery({ to: normalizedEmail });
   if (!preflight.allowed) {
-    return apiError(preflight.errorCode, preflight.error, preflight.httpStatus);
+    return apiPrivateError(
+      preflight.errorCode,
+      preflight.error,
+      preflight.httpStatus,
+    );
   }
 
   const emailHash = hashRateLimitValue(normalizedEmail);
@@ -103,7 +108,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (preflight.deliveryMode === "suppressed") {
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "resend_isolated",
       sent: true,
       suppressed: true,
@@ -121,7 +126,7 @@ export async function POST(request: NextRequest) {
       email: normalizedEmail,
       options: { emailRedirectTo },
     });
-    return apiSuccess({
+    return apiPrivateSuccess({
       provider: "supabase_default",
       sent: true,
     });
@@ -158,18 +163,25 @@ export async function POST(request: NextRequest) {
           fullName: profile.full_name,
         });
 
-        await sendEmailWithResend({
+        const delivery = await sendEmailWithResend({
           to: targetEmail,
           subject: rendered.subject,
           html: rendered.html,
           text: rendered.text,
-          idempotencyKey: `auth-resend:${emailHash}:${Math.floor(Date.now() / 60_000)}`,
+          idempotencyKey: `auth-resend:${emailHash}:${crypto.randomUUID()}`,
         });
+
+        if (!delivery.ok) {
+          console.error(
+            "[auth/resend-verification] Delivery failed:",
+            delivery.error,
+          );
+        }
       }
     }
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     provider: "resend",
     sent: true,
   });

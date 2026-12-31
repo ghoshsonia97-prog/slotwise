@@ -83,6 +83,10 @@ export function AcceptInviteCard({
         variant: "success",
       });
       router.refresh();
+    } catch {
+      const msg = "Network error while accepting invitation. Please try again.";
+      setErrorMsg(msg);
+      toast({ title: "Could not accept invite", description: msg, variant: "error" });
     } finally {
       setSubmitting(false);
     }

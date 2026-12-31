@@ -18,6 +18,10 @@ import { createStaffInviteSchema } from "@/schemas/team";
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+function escapeIlikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ businessId: string }> },
@@ -97,15 +101,19 @@ export async function POST(
   }
 
   const normalizedEmail = parsed.data.email.trim().toLowerCase();
+  const escapedEmailPattern = escapeIlikePattern(normalizedEmail);
 
   // Block inviting users who already belong to this business.
   const { data: existingProfile } = await admin
     .from("profiles")
-    .select("id")
-    .ilike("email", normalizedEmail)
+    .select("id, email")
+    .ilike("email", escapedEmailPattern)
     .maybeSingle();
 
-  if (existingProfile) {
+  if (
+    existingProfile &&
+    String(existingProfile.email ?? "").trim().toLowerCase() === normalizedEmail
+  ) {
     const { data: existingMember } = await supabase
       .from("business_members")
       .select("id, is_active")
@@ -127,7 +135,7 @@ export async function POST(
     .from("staff_invites")
     .update({ status: "revoked" })
     .eq("business_id", business.id)
-    .ilike("email", normalizedEmail)
+    .ilike("email", escapedEmailPattern)
     .eq("status", "pending");
 
   const rawToken = crypto.randomBytes(24).toString("hex");

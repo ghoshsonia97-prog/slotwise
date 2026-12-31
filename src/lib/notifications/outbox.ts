@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  isValidEmailAddress,
   sendEmailWithResend,
   type ResendTransportConfig,
   type SendEmailResult,
@@ -455,6 +456,13 @@ export async function processNotificationOutbox(options?: {
       context,
     );
 
+    const candidateReplyTo = row.template_name.startsWith("owner_")
+      ? context.customerEmail
+      : context.businessEmail;
+    const safeReplyTo = isValidEmailAddress(candidateReplyTo)
+      ? candidateReplyTo
+      : undefined;
+
     const delivery = await sendEmailFn(
       {
         to: row.recipient_email,
@@ -462,10 +470,7 @@ export async function processNotificationOutbox(options?: {
         html: rendered.html,
         text: rendered.text,
         idempotencyKey: row.idempotency_key,
-        replyTo:
-          row.template_name.startsWith("owner_")
-            ? context.customerEmail
-            : context.businessEmail,
+        replyTo: safeReplyTo,
       },
       options?.transportConfig,
     );

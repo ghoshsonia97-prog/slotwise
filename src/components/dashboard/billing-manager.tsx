@@ -53,7 +53,9 @@ import {
   buildReferralShareUrl,
   canShowTrialCta,
   formatSubscriptionDate,
+  getPlanComparisonNotice,
   getScheduledPlanChangeNotice,
+  getSubscriptionInvoiceStatusLabel,
   isInvoiceCancellable,
   type PublicPlanSlug,
   type SupportDestination,
@@ -125,30 +127,12 @@ const SUB_STATUS_BADGE: Record<
   },
 };
 
-const INVOICE_STATUS_META: Record<
-  SubscriptionInvoiceStatus,
-  { label: string; className: string }
-> = {
-  draft: {
-    label: "Draft",
-    className: "border-slate-200 bg-slate-100 text-slate-700",
-  },
-  open: {
-    label: "Pending Payment",
-    className: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  paid: {
-    label: "Paid",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  },
-  void: {
-    label: "Cancelled",
-    className: "border-slate-200 bg-slate-100 text-slate-600",
-  },
-  uncollectible: {
-    label: "Uncollectible",
-    className: "border-red-200 bg-red-50 text-red-700",
-  },
+const INVOICE_STATUS_CLASS: Record<SubscriptionInvoiceStatus, string> = {
+  draft: "border-slate-200 bg-slate-100 text-slate-700",
+  open: "border-amber-200 bg-amber-50 text-amber-800",
+  paid: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  void: "border-slate-200 bg-slate-100 text-slate-600",
+  uncollectible: "border-red-200 bg-red-50 text-red-700",
 };
 
 export function BillingManager({
@@ -590,6 +574,14 @@ export function BillingManager({
               <Badge variant="outline" className={statusInfo.className}>
                 {statusInfo.label}
               </Badge>
+              {sub && (
+                <Badge
+                  variant="outline"
+                  className="capitalize text-[11px] text-muted-foreground"
+                >
+                  {sub.billing_interval}
+                </Badge>
+              )}
               {!overview.settings.enforce_plan_limits && (
                 <Badge
                   variant="outline"
@@ -603,7 +595,9 @@ export function BillingManager({
               {sub?.status === "trialing" && overview.trialDaysRemaining !== null
                 ? `${overview.trialDaysRemaining} day(s) remaining in your Professional trial (ends ${formatSubscriptionDate(sub.trial_ends_at, businessTimezone)}).`
                 : openInvoices.length > 0 && overview.pendingPlan && !sub?.cancel_at_period_end
-                  ? `Request for ${overview.pendingPlan.name} is pending activation/payment. Your workspace remains on ${overview.effectivePlan.name} until completed.`
+                  ? overview.billingEnabled
+                    ? `Request for ${overview.pendingPlan.name} is pending payment verification. Your workspace remains on ${overview.effectivePlan.name} until completed.`
+                    : `Request for ${overview.pendingPlan.name} is pending manual activation. Your workspace remains on ${overview.effectivePlan.name} until completed.`
                   : sub?.status === "expired"
                     ? "Your previous cycle expired. Existing appointments and customer records remain preserved on Starter."
                     : overview.effectivePlan.description}
@@ -758,9 +752,11 @@ export function BillingManager({
                       </span>
                       <Badge
                         variant="outline"
-                        className={INVOICE_STATUS_META[inv.status].className}
+                        className={INVOICE_STATUS_CLASS[inv.status]}
                       >
-                        Pending Activation (Not Paid)
+                        {overview.billingEnabled
+                          ? "Pending Payment"
+                          : "Pending Activation (Not Paid)"}
                       </Badge>
                     </div>
                     <p className="text-sm font-medium text-foreground">
@@ -869,8 +865,7 @@ export function BillingManager({
               Compare &amp; Switch Plans
             </h3>
             <p className="text-xs text-muted-foreground">
-              Paid upgrades create a pending invoice request until verified
-              payment or authorized activation completes.
+              {getPlanComparisonNotice(overview.billingEnabled)}
             </p>
           </div>
 
@@ -965,31 +960,40 @@ export function BillingManager({
                   </CardContent>
                 </div>
 
-                <CardFooter className="pt-3">
+                <CardFooter className="flex flex-col items-stretch gap-1.5 pt-3">
                   {isOwner ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={isCurrent ? "outline" : "default"}
-                      className="w-full"
-                      disabled={
-                        !overview.schemaReady ||
-                        busyAction !== null ||
-                        (isCurrent && sub?.status === "active")
-                      }
-                      onClick={() => handleChangePlan(plan.slug)}
-                    >
-                      {isBusy ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CreditCard className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      {isCurrent && sub?.status === "active"
-                        ? "Active Plan"
-                        : subunits === 0
-                          ? "Switch to Starter"
-                          : `Request ${plan.name}`}
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isCurrent ? "outline" : "default"}
+                        className="w-full"
+                        disabled={
+                          !overview.schemaReady ||
+                          busyAction !== null ||
+                          (isCurrent && sub?.status === "active")
+                        }
+                        onClick={() => handleChangePlan(plan.slug)}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        {isCurrent && sub?.status === "active"
+                          ? "Active Plan"
+                          : subunits === 0
+                            ? "Switch to Starter"
+                            : `Request ${plan.name}`}
+                      </Button>
+                      {!overview.billingEnabled &&
+                        subunits > 0 &&
+                        !(isCurrent && sub?.status === "active") && (
+                          <p className="text-center text-[11px] text-muted-foreground">
+                            Logs a manual support request — no payment collected.
+                          </p>
+                        )}
+                    </>
                   ) : (
                     <p className="text-[11px] text-muted-foreground">
                       Owner privileges required to change plan.
@@ -1038,7 +1042,11 @@ export function BillingManager({
                   <TableBody>
                     {overview.invoices.map((inv) => {
                       const plan = planById.get(inv.plan_id);
-                      const statusMeta = INVOICE_STATUS_META[inv.status];
+                      const statusClass = INVOICE_STATUS_CLASS[inv.status];
+                      const statusLabel = getSubscriptionInvoiceStatusLabel(
+                        inv.status,
+                        overview.billingEnabled,
+                      );
                       const cancellable = isOwner && isInvoiceCancellable(inv);
                       const isCancelling =
                         busyAction === `cancel-invoice:${inv.id}`;
@@ -1057,9 +1065,9 @@ export function BillingManager({
                           <TableCell>
                             <Badge
                               variant="outline"
-                              className={statusMeta.className}
+                              className={statusClass}
                             >
-                              {statusMeta.label}
+                              {statusLabel}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">

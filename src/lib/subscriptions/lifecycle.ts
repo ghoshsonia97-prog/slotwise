@@ -276,7 +276,6 @@ export async function changeBusinessSubscriptionPlan(
     .from("business_subscriptions")
     .update({
       pending_plan_id: targetPlan.id,
-      billing_interval: params.billingInterval,
       status: nextStatus,
     })
     .eq("id", subRow.id);
@@ -313,6 +312,52 @@ export async function changeBusinessSubscriptionPlan(
   };
 }
 
+async function voidUnpaidOpenInvoices(
+  adminClient: SupabaseClient<Database>,
+  params: {
+    businessId: string;
+    actorId: string;
+    reason: string;
+  },
+): Promise<void> {
+  const openRes = await adminClient
+    .from("subscription_invoices")
+    .select("id, paid_at, provider_invoice_id, metadata")
+    .eq("business_id", params.businessId)
+    .eq("status", "open")
+    .limit(20);
+
+  const openRows = Array.isArray(openRes?.data) ? openRes.data : [];
+  if (openRows.length === 0) return;
+
+  const nowIso = new Date().toISOString();
+  for (const inv of openRows) {
+    if (inv.paid_at !== null || inv.provider_invoice_id) {
+      continue;
+    }
+    const baseMeta =
+      inv.metadata &&
+      typeof inv.metadata === "object" &&
+      !Array.isArray(inv.metadata)
+        ? (inv.metadata as Record<string, unknown>)
+        : {};
+    await adminClient
+      .from("subscription_invoices")
+      .update({
+        status: "void",
+        metadata: {
+          ...baseMeta,
+          voidedBy: params.actorId,
+          voidedAt: nowIso,
+          voidReason: params.reason,
+        } as Database["public"]["Tables"]["subscription_invoices"]["Update"]["metadata"],
+      })
+      .eq("id", inv.id)
+      .eq("business_id", params.businessId)
+      .eq("status", "open");
+  }
+}
+
 export async function cancelBusinessSubscription(
   adminClient: SupabaseClient<Database>,
   params: {
@@ -334,16 +379,27 @@ export async function cancelBusinessSubscription(
 
   const nowIso = new Date().toISOString();
   const hasFuturePaidPeriod =
-    subRow.status === "active" &&
+    (subRow.status === "active" ||
+      (subRow.status === "cancelled" && Boolean(subRow.cancel_at_period_end))) &&
     Boolean(subRow.current_period_end) &&
     new Date(subRow.current_period_end!).getTime() > Date.now() &&
     !params.immediate;
 
-  const nextStatus: SubscriptionStatus = hasFuturePaidPeriod
-    ? "cancelled"
-    : subRow.status === "trialing"
-      ? "cancelled"
-      : "cancelled";
+  const nextStatus: SubscriptionStatus = "cancelled";
+  const alreadyCancelledAtSameState =
+    subRow.status === "cancelled" &&
+    Boolean(subRow.cancel_at_period_end) === hasFuturePaidPeriod &&
+    subRow.pending_plan_id === null;
+
+  await voidUnpaidOpenInvoices(adminClient, {
+    businessId: params.businessId,
+    actorId: params.actorId,
+    reason: params.reason ?? "Subscription cancelled by business owner",
+  });
+
+  if (alreadyCancelledAtSameState) {
+    return { status: "cancelled", cancelAtPeriodEnd: hasFuturePaidPeriod };
+  }
 
   const { data: starterPlan } = await adminClient
     .from("subscription_plans")
@@ -356,7 +412,7 @@ export async function cancelBusinessSubscription(
     .update({
       status: nextStatus,
       cancel_at_period_end: hasFuturePaidPeriod,
-      cancelled_at: nowIso,
+      cancelled_at: subRow.cancelled_at ?? nowIso,
       pending_plan_id: null,
       ...(!hasFuturePaidPeriod && starterPlan ? { plan_id: starterPlan.id } : {}),
     })
@@ -540,6 +596,18 @@ export async function adminOverrideBusinessSubscription(
 
   if (updErr) {
     throw new Error(updErr.message);
+  }
+
+  if (
+    params.status === "active" ||
+    params.status === "cancelled" ||
+    params.status === "expired"
+  ) {
+    await voidUnpaidOpenInvoices(adminClient, {
+      businessId: params.businessId,
+      actorId: params.adminUserId,
+      reason: `Resolved by admin subscription override (${params.status}: ${planRow.slug})`,
+    });
   }
 
   await adminClient.from("audit_logs").insert({

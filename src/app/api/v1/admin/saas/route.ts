@@ -31,7 +31,7 @@ export async function GET() {
       });
     }
 
-    const [plansRes, subsRes, businessesRes, profilesRes, convRes] =
+    const [plansRes, subsRes, openInvoicesRes, businessesRes, profilesRes, convRes] =
       await Promise.all([
         admin
           .from("subscription_plans")
@@ -42,6 +42,14 @@ export async function GET() {
           .select("*")
           .order("updated_at", { ascending: false })
           .limit(100),
+        admin
+          .from("subscription_invoices")
+          .select(
+            "id, business_id, plan_id, invoice_number, billing_interval, status, created_at",
+          )
+          .eq("status", "open")
+          .order("created_at", { ascending: false })
+          .limit(200),
         admin
           .from("businesses")
           .select("id, name, slug, status, owner_id")
@@ -60,11 +68,32 @@ export async function GET() {
     const planById = new Map(plans.map((p) => [p.id, p]));
     const bizById = new Map((businessesRes.data ?? []).map((b) => [b.id, b]));
     const profById = new Map((profilesRes.data ?? []).map((p) => [p.id, p]));
+    const openInvoiceByBusinessId = new Map<
+      string,
+      {
+        plan_id: string | null;
+        invoice_number: string;
+        billing_interval: string | null;
+      }
+    >();
+    for (const inv of openInvoicesRes.data ?? []) {
+      if (inv.business_id && !openInvoiceByBusinessId.has(inv.business_id)) {
+        openInvoiceByBusinessId.set(inv.business_id, inv);
+      }
+    }
 
     const subscriptions = (subsRes.data ?? []).map((s) => {
       const biz = bizById.get(s.business_id);
       const owner = profById.get(s.owner_id);
       const plan = planById.get(s.plan_id);
+      const openInvoice = openInvoiceByBusinessId.get(s.business_id);
+      const pendingPlan = s.pending_plan_id
+        ? planById.get(s.pending_plan_id)
+        : undefined;
+      const matchingOpenInvoice =
+        pendingPlan && openInvoice?.plan_id === s.pending_plan_id
+          ? openInvoice
+          : undefined;
       return {
         ...s,
         businessName: biz?.name ?? "Unknown business",
@@ -74,6 +103,14 @@ export async function GET() {
         ownerName: owner?.full_name ?? "",
         planName: plan?.name ?? "Starter",
         planSlug: plan?.slug ?? "starter",
+        pendingPlanName: pendingPlan?.name ?? null,
+        pendingPlanSlug: pendingPlan?.slug ?? null,
+        pendingBillingInterval:
+          (matchingOpenInvoice?.billing_interval as
+            | "monthly"
+            | "annual"
+            | null) ?? null,
+        pendingInvoiceNumber: matchingOpenInvoice?.invoice_number ?? null,
       };
     });
 

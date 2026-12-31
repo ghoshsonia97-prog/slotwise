@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiPlatformAdmin } from "@/lib/auth/guards";
 import { adminOverrideBusinessSubscription } from "@/lib/subscriptions/lifecycle";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -18,19 +18,19 @@ export async function POST(
   const { businessId } = await context.params;
   const bizCheck = uuidSchema.safeParse(businessId);
   if (!bizCheck.success) {
-    return apiError("BAD_REQUEST", "Invalid business ID.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid business ID.", 400);
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = adminSubscriptionOverrideSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid override details.",
       400,
@@ -48,13 +48,13 @@ export async function POST(
       periodDays: parsed.data.periodDays,
       reason: parsed.data.reason,
     });
-    return apiSuccess(result);
+    return apiPrivateSuccess(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Override failed.";
     if (msg.includes("NOT_FOUND")) {
-      return apiError("NOT_FOUND", msg, 404);
+      return apiPrivateError("NOT_FOUND", msg, 404);
     }
     console.error("[admin/saas/override] Failed:", err);
-    return apiError("INTERNAL_ERROR", "Unable to override subscription.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to override subscription.", 500);
   }
 }

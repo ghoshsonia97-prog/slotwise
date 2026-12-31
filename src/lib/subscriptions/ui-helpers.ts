@@ -3,7 +3,10 @@ import type {
   BusinessSubscriptionRecord,
   SubscriptionInvoiceRecord,
 } from "@/lib/subscriptions/types";
-import type { SubscriptionBillingInterval } from "@/types/database";
+import type {
+  SubscriptionBillingInterval,
+  SubscriptionInvoiceStatus,
+} from "@/types/database";
 
 export const PUBLIC_PLAN_SLUGS = [
   "starter",
@@ -292,4 +295,28 @@ export function getScheduledPlanChangeNotice(params: {
   }
 
   return `Your ${effectivePlanName} plan is scheduled to cancel at the end of your current billing period.`;
+}
+
+export function getSubscriptionInvoiceStatusLabel(
+  status: SubscriptionInvoiceStatus,
+  billingEnabled: boolean,
+): string {
+  switch (status) {
+    case "open":
+      return billingEnabled ? "Pending Payment" : "Pending Activation";
+    case "draft":
+      return "Draft";
+    case "paid":
+      return "Paid";
+    case "void":
+      return "Cancelled";
+    case "uncollectible":
+      return "Uncollectible";
+  }
+}
+
+export function getPlanComparisonNotice(billingEnabled: boolean): string {
+  return billingEnabled
+    ? "Paid upgrades create a pending invoice request until verified payment or authorized activation completes."
+    : "Online checkout is currently unavailable. Requesting a paid plan creates a manual support request and no payment is collected.";
 }

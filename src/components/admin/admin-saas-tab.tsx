@@ -69,6 +69,10 @@ interface AdminSubscriptionItem {
   status: SubscriptionStatus;
   trial_ends_at: string | null;
   current_period_end: string | null;
+  pendingPlanName?: string | null;
+  pendingPlanSlug?: string | null;
+  pendingBillingInterval?: SubscriptionBillingInterval | null;
+  pendingInvoiceNumber?: string | null;
 }
 
 interface AdminReferralItem {
@@ -247,9 +251,13 @@ export function AdminSaasTab() {
 
   function openOverrideModal(item: AdminSubscriptionItem) {
     setOverrideTarget(item);
-    setOverridePlanSlug(item.planSlug);
-    setOverrideStatus(item.status);
-    setOverrideInterval(item.billing_interval);
+    setOverridePlanSlug(item.pendingPlanSlug ?? item.planSlug);
+    setOverrideStatus(
+      item.pendingPlanSlug && item.status === "incomplete"
+        ? "active"
+        : item.status,
+    );
+    setOverrideInterval(item.pendingBillingInterval ?? item.billing_interval);
     setOverrideDays("30");
     setOverrideReason("");
   }
@@ -669,7 +677,20 @@ export function AdminSaasTab() {
                         {item.ownerEmail}
                       </TableCell>
                       <TableCell className="text-xs">
-                        {item.planName} ({item.billing_interval})
+                        <div>
+                          {item.planName} ({item.billing_interval})
+                        </div>
+                        {item.pendingPlanName ? (
+                          <div className="mt-0.5 text-[11px] text-amber-800">
+                            Requested: {item.pendingPlanName} (
+                            {item.pendingBillingInterval ??
+                              item.billing_interval}
+                            )
+                            {item.pendingInvoiceNumber
+                              ? ` · ${item.pendingInvoiceNumber}`
+                              : ""}
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className="capitalize text-[11px]">

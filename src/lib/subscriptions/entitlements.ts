@@ -373,10 +373,11 @@ export async function loadBusinessSubscriptionOverview(
       }
     : DEFAULT_BILLING_SETTINGS;
 
-  const allPlans = (plansRes.data ?? []).map(mapPlanRow);
-  const plansById = new Map(allPlans.map((p) => [p.id, p]));
+  const catalogPlans = (plansRes.data ?? []).map(mapPlanRow);
+  const plansById = new Map(catalogPlans.map((p) => [p.id, p]));
   const starterPlan =
-    allPlans.find((p) => p.slug === "starter") ?? FALLBACK_STARTER_PLAN;
+    catalogPlans.find((p) => p.slug === "starter") ?? FALLBACK_STARTER_PLAN;
+  const publicPlans = catalogPlans.filter((p) => p.is_public && p.is_active);
 
   const subscription = (subRes.data ?? null) as BusinessSubscriptionRecord | null;
   const { effectivePlan, inGracePeriod } = resolveEffectivePlan({
@@ -397,7 +398,7 @@ export async function loadBusinessSubscriptionOverview(
     subscription,
     effectivePlan,
     pendingPlan,
-    allPlans,
+    allPlans: publicPlans,
     trialEligibleForOwner: !trialRes.data,
     trialDaysRemaining: resolveTrialDaysRemaining(subscription, now.getTime()),
     inGracePeriod,

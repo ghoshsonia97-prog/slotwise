@@ -209,7 +209,16 @@ export function BillingManager({
   const statusInfo = sub
     ? SUB_STATUS_BADGE[sub.status]
     : SUB_STATUS_BADGE.active;
-  const planById = new Map(overview.allPlans.map((p) => [p.id, p]));
+  const planById = new Map(
+    [
+      ...overview.allPlans,
+      overview.effectivePlan,
+      ...(overview.pendingPlan ? [overview.pendingPlan] : []),
+    ].map((p) => [p.id, p]),
+  );
+  const comparablePlans = overview.allPlans.filter(
+    (p) => p.is_public && p.is_active,
+  );
   const openInvoices = overview.invoices.filter((inv) => inv.status === "open");
 
   const scheduledChangeNotice = getScheduledPlanChangeNotice({
@@ -1010,7 +1019,7 @@ export function BillingManager({
         </div>
 
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {overview.allPlans.map((plan) => {
+          {comparablePlans.map((plan) => {
             const isCurrent = overview.effectivePlan.slug === plan.slug;
             const isHighlightedFromPricing = initialSelectedPlan === plan.slug;
             const subunits =

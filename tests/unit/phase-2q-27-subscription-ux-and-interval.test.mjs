@@ -136,6 +136,19 @@ function createStatefulSubscriptionClient(initialState) {
     ),
     businesses: structuredClone(initialState.businesses ?? []),
     profiles: structuredClone(initialState.profiles ?? []),
+    platform_billing_settings: structuredClone(
+      initialState.platform_billing_settings ?? [
+        {
+          id: true,
+          default_trial_days: 14,
+          grace_period_days: 3,
+          enforce_plan_limits: false,
+        },
+      ],
+    ),
+    owner_trial_history: structuredClone(initialState.owner_trial_history ?? []),
+    appointments: structuredClone(initialState.appointments ?? []),
+    business_members: structuredClone(initialState.business_members ?? []),
     audit_logs: [],
   };
 
@@ -166,6 +179,8 @@ function createStatefulSubscriptionClient(initialState) {
       const matches = (row) =>
         filters.every(([kind, col, val]) => {
           if (kind === "eq") return row[col] === val;
+          if (kind === "neq") return row[col] !== val;
+          if (kind === "gte") return String(row[col] ?? "") >= String(val);
           if (kind === "is") return row[col] === val;
           if (kind === "in") return Array.isArray(val) && val.includes(row[col]);
           return true;
@@ -213,7 +228,7 @@ function createStatefulSubscriptionClient(initialState) {
         if (typeof maxRows === "number") {
           result = result.slice(0, maxRows);
         }
-        return { data: result, error: null };
+        return { data: result, count: result.length, error: null };
       };
 
       const query = {
@@ -232,6 +247,14 @@ function createStatefulSubscriptionClient(initialState) {
         },
         eq(col, val) {
           filters.push(["eq", col, val]);
+          return query;
+        },
+        neq(col, val) {
+          filters.push(["neq", col, val]);
+          return query;
+        },
+        gte(col, val) {
+          filters.push(["gte", col, val]);
           return query;
         },
         is(col, val) {
@@ -1010,4 +1033,203 @@ test("Phase 2Q.27 Task 4B & 4C: repeated cancelBusinessSubscription is idempoten
   assert.equal(adminRes.status, 200);
   assert.equal(adminRes.headers.get("cache-control"), "private, no-store");
   assert.equal(dbCreated, 1);
+});
+
+test("Hidden & inactive subscription plans are excluded from Owner catalog, Owner APIs, and public /api/v1/plans while remaining inspectable by Platform Admin", async () => {
+  await withEnv(
+    {
+      NODE_ENV: "test",
+      SUBSCRIPTION_BILLING_ENABLED: "false",
+      RAZORPAY_PAYMENTS_ENABLED: "false",
+    },
+    async () => {
+      const HIDDEN_PLAN = {
+        ...GROWTH_PLAN,
+        id: "plan-hidden-qa",
+        slug: "qa_disposable_plan",
+        name: "QA Disposable Plan",
+        is_public: false,
+        is_active: true,
+        sort_order: 99,
+      };
+      const INACTIVE_PLAN = {
+        ...GROWTH_PLAN,
+        id: "plan-inactive",
+        slug: "legacy_retired",
+        name: "Legacy Retired Plan",
+        is_public: true,
+        is_active: false,
+        sort_order: 98,
+      };
+
+      const db = createStatefulSubscriptionClient({
+        subscription_plans: [
+          STARTER_PLAN,
+          PRO_PLAN,
+          HIDDEN_PLAN,
+          INACTIVE_PLAN,
+        ],
+        business_subscriptions: [
+          {
+            id: "sub-vis-1",
+            business_id: BIZ_ID,
+            owner_id: OWNER_ID,
+            plan_id: PRO_PLAN.id,
+            pending_plan_id: null,
+            billing_interval: "monthly",
+            status: "trialing",
+            trial_starts_at: "2026-12-26T00:00:00.000Z",
+            trial_ends_at: "2027-01-08T00:00:00.000Z",
+            current_period_start: null,
+            current_period_end: "2027-01-08T00:00:00.000Z",
+            grace_ends_at: null,
+            cancel_at_period_end: false,
+            cancelled_at: null,
+            expired_at: null,
+            provider: "manual",
+          },
+        ],
+        businesses: [
+          {
+            id: BIZ_ID,
+            name: "Audit Clinic",
+            slug: "audit-clinic",
+            status: "active",
+            owner_id: OWNER_ID,
+          },
+        ],
+        profiles: [
+          { id: OWNER_ID, full_name: "Audit Owner", email: "owner@example.com" },
+        ],
+      });
+
+      const entitlements = loadTsModule("src/lib/subscriptions/entitlements.ts");
+      const lifecycle = loadTsModule("src/lib/subscriptions/lifecycle.ts");
+
+      // 1-3) Owner overview exposes ONLY active + public plans, omitting hidden and inactive plans
+      const overview = await entitlements.loadBusinessSubscriptionOverview(
+        db,
+        BIZ_ID,
+        OWNER_ID,
+        "Asia/Kolkata",
+      );
+      assert.deepEqual(
+        overview.allPlans.map((p) => p.slug),
+        ["starter", "professional"],
+      );
+      assert.equal(overview.effectivePlan.slug, "professional");
+
+      // Owner GET /api/v1/businesses/[businessId]/subscription response excludes hidden/inactive plans
+      const ownerSubRoute = loadTsModule(
+        "src/app/api/v1/businesses/[businessId]/subscription/route.ts",
+        {
+          "@/lib/supabase/admin": { createSupabaseAdminClient: () => db },
+          "@/lib/auth/guards": {
+            requireApiBusinessAccess: async () => ({
+              user: { id: OWNER_ID },
+              business: { id: BIZ_ID, owner_id: OWNER_ID, timezone: "Asia/Kolkata" },
+              membership: { role: "owner", is_active: true },
+              errorResponse: null,
+            }),
+          },
+          "@/lib/api-response": {
+            apiPrivateSuccess: (d) =>
+              MockNextResponse.json({ data: d }, { headers: { "Cache-Control": "private, no-store" } }),
+            apiPrivateError: (c, m, s) =>
+              MockNextResponse.json({ error: { code: c, message: m } }, { status: s }),
+          },
+        },
+      );
+      const ownerRes = await ownerSubRoute.GET(
+        makeNextRequest(`https://slotwise-staging.vercel.app/api/v1/businesses/${BIZ_ID}/subscription`),
+        { params: Promise.resolve({ businessId: BIZ_ID }) },
+      );
+      assert.equal(ownerRes.status, 200);
+      const ownerJson = await ownerRes.json();
+      assert.deepEqual(
+        ownerJson.data.allPlans.map((p) => p.slug),
+        ["starter", "professional"],
+      );
+
+      // Owner cannot directly request hidden or inactive plans even via API payload
+      await assert.rejects(
+        () =>
+          lifecycle.changeBusinessSubscriptionPlan(db, {
+            businessId: BIZ_ID,
+            ownerId: OWNER_ID,
+            actorId: OWNER_ID,
+            planSlug: "qa_disposable_plan",
+            billingInterval: "monthly",
+          }),
+        /PLAN_NOT_FOUND/,
+      );
+      await assert.rejects(
+        () =>
+          lifecycle.changeBusinessSubscriptionPlan(db, {
+            businessId: BIZ_ID,
+            ownerId: OWNER_ID,
+            actorId: OWNER_ID,
+            planSlug: "legacy_retired",
+            billingInterval: "monthly",
+          }),
+        /PLAN_NOT_FOUND/,
+      );
+
+      // 4) Platform Admin SaaS API still sees hidden plans for admin inspection
+      const adminSaasRoute = loadTsModule("src/app/api/v1/admin/saas/route.ts", {
+        "@/lib/auth/guards": {
+          requireApiPlatformAdmin: async () => ({
+            user: { id: ADMIN_ID },
+            errorResponse: null,
+          }),
+        },
+        "@/lib/supabase/admin": { createSupabaseAdminClient: () => db },
+        "@/lib/subscriptions/analytics": {
+          loadAdminSaasOverview: async () => ({
+            schemaReady: true,
+            billingEnabled: false,
+            metrics: {},
+            settings: {},
+          }),
+        },
+        "@/lib/api-response": {
+          apiPrivateSuccess: (d) => MockNextResponse.json({ data: d }),
+          apiPrivateError: (c, m, s = 400) =>
+            MockNextResponse.json({ error: { code: c, message: m } }, { status: s }),
+        },
+      });
+      const adminRes = await adminSaasRoute.GET();
+      assert.equal(adminRes.status, 200);
+      const adminJson = await adminRes.json();
+      assert.equal(
+        adminJson.data.plans.some((p) => p.slug === "qa_disposable_plan" && p.is_public === false),
+        true,
+      );
+
+      // 5) Public /api/v1/plans returns strictly public + active plans
+      const publicPlansRoute = loadTsModule("src/app/api/v1/plans/route.ts", {
+        "next/server": { NextResponse: MockNextResponse },
+        "@/lib/supabase/server": { createSupabaseServerClient: async () => db },
+        "@/lib/api-response": {
+          apiSuccess: (d) => MockNextResponse.json({ data: d }),
+          apiError: (c, m, s) =>
+            MockNextResponse.json({ error: { code: c, message: m } }, { status: s }),
+        },
+      });
+      const pubRes = await publicPlansRoute.GET();
+      assert.equal(pubRes.status, 200);
+      const pubJson = await pubRes.json();
+      assert.deepEqual(
+        pubJson.data.plans.map((p) => p.slug),
+        ["starter", "professional"],
+      );
+
+      // 6) BillingManager component also filters comparablePlans defensively
+      const billingSrc = fs.readFileSync(
+        path.join(ROOT, "src/components/dashboard/billing-manager.tsx"),
+        "utf8",
+      );
+      assert.match(billingSrc, /comparablePlans\s*=\s*overview\.allPlans\.filter/);
+    },
+  );
 });

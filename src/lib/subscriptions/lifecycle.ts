@@ -77,6 +77,24 @@ export async function changeBusinessSubscriptionPlan(
   const billingEnabled = isSubscriptionBillingEnabled();
   const candidateInvoiceNumber = generateInvoiceNumber();
 
+  // Reject inactive or hidden (is_public = false) plans on Owner-facing plan change requests
+  if (typeof adminClient.from === "function") {
+    const { data: catalogPlan } = await adminClient
+      .from("subscription_plans")
+      .select("id, is_active, is_public")
+      .eq("slug", params.planSlug)
+      .maybeSingle();
+
+    if (
+      catalogPlan &&
+      (catalogPlan.is_active === false || catalogPlan.is_public === false)
+    ) {
+      throw new Error(
+        "PLAN_NOT_FOUND: Requested subscription plan is unavailable.",
+      );
+    }
+  }
+
   const { data: rpcData, error: rpcErr } = await adminClient.rpc(
     "request_subscription_plan_change",
     {
@@ -117,6 +135,7 @@ export async function changeBusinessSubscriptionPlan(
     .select("*")
     .eq("slug", params.planSlug)
     .eq("is_active", true)
+    .eq("is_public", true)
     .maybeSingle();
 
   if (planErr || !planRow) {

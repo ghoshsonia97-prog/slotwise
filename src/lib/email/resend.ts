@@ -477,6 +477,24 @@ function evaluateEmailIsolation(params: {
     };
   }
 
+  // Suppressed mode never sends mail or resolves a From address, so short-circuit
+  // after verifying the environment/mode gate and before sender validation.
+  if (effectiveMode === "suppress") {
+    return {
+      allowed: true,
+      mode: "suppress",
+      environmentClass,
+      suppress: true,
+      to: params.to,
+      cc: params.cc,
+      bcc: params.bcc,
+      replyTo: params.replyTo,
+      subject: params.subject,
+      html: params.html,
+      text: params.text,
+    };
+  }
+
   const rawProdSender = (
     cfg?.productionSender ?? process.env.EMAIL_PRODUCTION_SENDER ?? ""
   ).trim();
@@ -513,22 +531,6 @@ function evaluateEmailIsolation(params: {
         },
       };
     }
-  }
-
-  if (effectiveMode === "suppress") {
-    return {
-      allowed: true,
-      mode: "suppress",
-      environmentClass,
-      suppress: true,
-      to: params.to,
-      cc: params.cc,
-      bcc: params.bcc,
-      replyTo: params.replyTo,
-      subject: params.subject,
-      html: params.html,
-      text: params.text,
-    };
   }
 
   if (effectiveMode === "allowlist") {

@@ -2411,3 +2411,101 @@ test("Phase 2Q.4C (2Q4B-02 & 2Q4B-03): Escaped SQL ILIKE wildcard protection and
     process.env = envBackup;
   }
 });
+
+test("Phase 2Q Email Isolation Fix: suppress mode stays safe and non-blocking even when sender env vars are malformed, while active sending modes still fail closed", async () => {
+  const envBackup = { ...process.env };
+  const resendMod = loadTsModule("src/lib/email/resend.ts");
+  try {
+    // 1. extractBareEmailAddress parser contract checks
+    assert.equal(resendMod.extractBareEmailAddress("noreply@slotwise.app"), "noreply@slotwise.app");
+    assert.equal(
+      resendMod.extractBareEmailAddress("Slotwise <noreply@slotwise.app>"),
+      "noreply@slotwise.app",
+    );
+    assert.equal(resendMod.extractBareEmailAddress('"noreply@slotwise.app"'), null);
+    assert.equal(resendMod.extractBareEmailAddress('"Slotwise <noreply@slotwise.app>"'), null);
+    assert.equal(resendMod.extractBareEmailAddress("slotwise.app"), null);
+    assert.equal(resendMod.extractBareEmailAddress("noreply@slotwise.app\r\nBcc: x@y.com"), null);
+
+    // 2. Staging suppress mode succeeds across all 3 auth routes with zero outbound calls
+    //    even if EMAIL_PRODUCTION_SENDER, RESEND_FROM_EMAIL, or EMAIL_QA_REDIRECT_TO is malformed.
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "production";
+    process.env.VERCEL_TARGET_ENV = "production";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+    process.env.VERCEL_URL = "slotwise-staging.vercel.app";
+    process.env.VERCEL_PROJECT_ID = "prj_mGanuxUq4I43mZ1mt8gzi6XSucCT";
+    process.env.NEXT_PUBLIC_APP_URL = "https://slotwise-staging.vercel.app";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://osnbqmlbvivqtsnwtlla.supabase.co";
+    process.env.EMAIL_ISOLATION_MODE = "suppress";
+    process.env.RESEND_API_KEY = "re_staging_dummy";
+    process.env.EMAIL_PRODUCTION_SENDER = '"noreply@slotwise.app"';
+    process.env.RESEND_FROM_EMAIL = "malformed-sender";
+    process.env.EMAIL_QA_REDIRECT_TO = "QA Sink <qa@slotwise.invalid>";
+
+    const h = createPhase2Q4AAuthHarness();
+    const suRes = await h.signupRoute.POST(
+      h.makeReq({
+        fullName: "Suppressed Signup",
+        email: "suppressed.user@slotwise.invalid",
+        password: "StrongPassword123!",
+        confirmPassword: "StrongPassword123!",
+      }),
+    );
+    const rpRes = await h.resetRoute.POST(
+      h.makeReq({ email: "suppressed.user@slotwise.invalid" }),
+    );
+    const rvRes = await h.resendRoute.POST(
+      h.makeReq({ email: "suppressed.user@slotwise.invalid" }),
+    );
+
+    assert.equal(suRes.status, 200);
+    assert.equal(rpRes.status, 200);
+    assert.equal(rvRes.status, 200);
+    assert.equal((await suRes.json()).data.suppressed, true);
+    assert.equal((await rpRes.json()).data.suppressed, true);
+    assert.equal((await rvRes.json()).data.suppressed, true);
+    assert.equal(h.state.generateLinkCalls, 0);
+    assert.equal(h.state.serverSignUpCalls, 0);
+    assert.equal(h.state.serverResetCalls, 0);
+    assert.equal(h.state.serverResendCalls, 0);
+    assert.equal(h.state.resendFetchCalls, 0);
+
+    // 3. Active sending isolation modes (redirect / allowlist) STILL fail closed (503)
+    //    when EMAIL_PRODUCTION_SENDER is malformed.
+    for (const activeCfg of [
+      { mode: "redirect", redirectTo: "qa@slotwise.invalid", allowlist: "" },
+      { mode: "allowlist", redirectTo: "", allowlist: "qa@slotwise.invalid" },
+    ]) {
+      process.env.EMAIL_ISOLATION_MODE = activeCfg.mode;
+      process.env.EMAIL_QA_REDIRECT_TO = activeCfg.redirectTo;
+      process.env.EMAIL_QA_ALLOWLIST = activeCfg.allowlist;
+      process.env.RESEND_FROM_EMAIL = "Slotwise Staging <staging@slotwise.invalid>";
+      process.env.EMAIL_PRODUCTION_SENDER = '"noreply@slotwise.app"';
+
+      const activeHarness = createPhase2Q4AAuthHarness();
+      const sBlocked = await activeHarness.signupRoute.POST(
+        activeHarness.makeReq({
+          fullName: "Redirect Blocked",
+          email: "qa@slotwise.invalid",
+          password: "StrongPassword123!",
+          confirmPassword: "StrongPassword123!",
+        }),
+      );
+      const rBlocked = await activeHarness.resetRoute.POST(
+        activeHarness.makeReq({ email: "qa@slotwise.invalid" }),
+      );
+      const vBlocked = await activeHarness.resendRoute.POST(
+        activeHarness.makeReq({ email: "qa@slotwise.invalid" }),
+      );
+
+      assert.equal(sBlocked.status, 503);
+      assert.equal(rBlocked.status, 503);
+      assert.equal(vBlocked.status, 503);
+      assert.equal(activeHarness.state.generateLinkCalls, 0);
+      assert.equal(activeHarness.state.resendFetchCalls, 0);
+    }
+  } finally {
+    process.env = envBackup;
+  }
+});

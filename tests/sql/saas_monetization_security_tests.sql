@@ -285,10 +285,10 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
 
-  -- public_businesses read works, write fails
+  -- public_businesses read works (unpublished alpha-two must be excluded), write fails
   SELECT count(*) INTO v_cnt FROM public.public_businesses;
-  IF v_cnt <> 3 THEN
-    RAISE EXCEPTION 'Anon expected 3 active public_businesses, saw %', v_cnt;
+  IF v_cnt <> 2 THEN
+    RAISE EXCEPTION 'Anon expected 2 published active public_businesses, saw %', v_cnt;
   END IF;
 
   BEGIN

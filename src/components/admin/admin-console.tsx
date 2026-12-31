@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Building2, Loader2, Search, ShieldCheck } from "lucide-react";
 import { AdminPaymentsTab } from "@/components/admin/admin-payments-tab";
 import { AdminSaasTab } from "@/components/admin/admin-saas-tab";
@@ -36,6 +36,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { BUSINESS_STATUS_BADGE } from "@/lib/constants/business";
+import { fetchJsonSafe } from "@/lib/http/client-fetch";
 import type { BusinessStatus, Tables } from "@/types/database";
 
 interface AdminOverview {
@@ -108,8 +109,24 @@ export function AdminConsole() {
   const [newCatName, setNewCatName] = useState("");
   const [newCatSlug, setNewCatSlug] = useState("");
   const [catSaving, setCatSaving] = useState(false);
+  const [togglingCategoryId, setTogglingCategoryId] = useState<string | null>(
+    null,
+  );
 
-  const fetchAllAdminData = useCallback(async () => {
+  const isMountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+  const mutationAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+
+  const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+
+    setLoading(true);
+    setErrorMsg(null);
+
     const bizParams = new URLSearchParams({
       status: statusFilter,
       limit: "50",
@@ -118,176 +135,204 @@ export function AdminConsole() {
       bizParams.set("q", searchQuery.trim());
     }
 
+    const fallbackError = "Unable to load platform administration data.";
     const [overviewRes, bizRes, catRes, logsRes] = await Promise.all([
-      fetch("/api/v1/admin/overview"),
-      fetch(`/api/v1/admin/businesses?${bizParams.toString()}`),
-      fetch("/api/v1/admin/categories"),
-      fetch("/api/v1/admin/audit-logs?limit=30"),
+      fetchJsonSafe<AdminOverview>("/api/v1/admin/overview", {
+        signal: controller.signal,
+        fallbackError,
+      }),
+      fetchJsonSafe<{ businesses?: AdminBusinessRow[] }>(
+        `/api/v1/admin/businesses?${bizParams.toString()}`,
+        {
+          signal: controller.signal,
+          fallbackError,
+        },
+      ),
+      fetchJsonSafe<{ categories?: Tables<"categories">[] }>(
+        "/api/v1/admin/categories",
+        {
+          signal: controller.signal,
+          fallbackError,
+        },
+      ),
+      fetchJsonSafe<{ logs?: AdminAuditLogRow[] }>(
+        "/api/v1/admin/audit-logs?limit=30",
+        {
+          signal: controller.signal,
+          fallbackError,
+        },
+      ),
     ]);
 
-    if (!overviewRes.ok || !bizRes.ok || !catRes.ok || !logsRes.ok) {
-      throw new Error("Failed to load platform administration data.");
+    if (!isMountedRef.current || reqId !== requestSeqRef.current) {
+      return;
     }
 
-    const [overviewJson, bizJson, catJson, logsJson] = await Promise.all([
-      overviewRes.json(),
-      bizRes.json(),
-      catRes.json(),
-      logsRes.json(),
-    ]);
+    const firstFailure = [overviewRes, bizRes, catRes, logsRes].find(
+      (r) => !r.ok,
+    );
+    if (firstFailure && !firstFailure.ok) {
+      if (firstFailure.aborted) {
+        return;
+      }
+      setErrorMsg(firstFailure.message);
+      setLoading(false);
+      return;
+    }
 
-    return {
-      overview: overviewJson.data as AdminOverview,
-      businesses: (bizJson.data.businesses ?? []) as AdminBusinessRow[],
-      categories: (catJson.data.categories ?? []) as Tables<"categories">[],
-      auditLogs: (logsJson.data.logs ?? []) as AdminAuditLogRow[],
-    };
-  }, [statusFilter, searchQuery]);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const result = await fetchAllAdminData();
-      setOverview(result.overview);
-      setBusinesses(result.businesses);
-      setCategories(result.categories);
-      setAuditLogs(result.auditLogs);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Network error while loading admin console.",
-      );
-    } finally {
+    if (overviewRes.ok && bizRes.ok && catRes.ok && logsRes.ok) {
+      setOverview(overviewRes.data);
+      setBusinesses(bizRes.data.businesses ?? []);
+      setCategories(catRes.data.categories ?? []);
+      setAuditLogs(logsRes.data.logs ?? []);
+      setErrorMsg(null);
       setLoading(false);
     }
-  }, [fetchAllAdminData]);
+  }, [statusFilter, searchQuery]);
 
   useEffect(() => {
-    let active = true;
-    fetchAllAdminData()
-      .then((result) => {
-        if (!active) return;
-        setOverview(result.overview);
-        setBusinesses(result.businesses);
-        setCategories(result.categories);
-        setAuditLogs(result.auditLogs);
-        setErrorMsg(null);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : "Network error while loading admin console.",
-        );
-        setLoading(false);
-      });
-
+    isMountedRef.current = true;
+    queueMicrotask(() => {
+      if (isMountedRef.current) {
+        void loadData();
+      }
+    });
     return () => {
-      active = false;
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+      mutationAbortRef.current?.abort();
     };
-  }, [fetchAllAdminData]);
+  }, [loadData]);
 
   async function handleConfirmStatusChange() {
-    if (!targetAction) return;
+    if (!targetAction || isMutating) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setIsMutating(true);
     setErrorMsg(null);
 
-    try {
-      const res = await fetch(
-        `/api/v1/admin/businesses/${targetAction.business.id}/status`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            status: targetAction.nextStatus,
-            reason: actionReason,
-          }),
-        },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        const msg = json?.error?.message ?? "Unable to update status.";
-        setErrorMsg(msg);
-        toast({
-          title: "Status update failed",
-          description: msg,
-          variant: "error",
-        });
-      } else {
-        toast({
-          title: "Business status updated",
-          description: `${targetAction.business.name} is now ${BUSINESS_STATUS_BADGE[targetAction.nextStatus].label}.`,
-          variant: "success",
-        });
-        setTargetAction(null);
-        setActionReason("");
-        await loadData();
-      }
-    } finally {
-      setIsMutating(false);
-    }
-  }
-
-  async function handleCreateCategory(e: React.FormEvent) {
-    e.preventDefault();
-    setCatSaving(true);
-    setErrorMsg(null);
-
-    try {
-      const res = await fetch("/api/v1/admin/categories", {
-        method: "POST",
+    const result = await fetchJsonSafe<unknown>(
+      `/api/v1/admin/businesses/${targetAction.business.id}/status`,
+      {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        fallbackError: "Unable to update status.",
         body: JSON.stringify({
-          name: newCatName,
-          slug: newCatSlug,
-          sortOrder: categories.length + 1,
-          isActive: true,
+          status: targetAction.nextStatus,
+          reason: actionReason,
         }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        const msg = json?.error?.message ?? "Unable to create category.";
-        setErrorMsg(msg);
-        toast({
-          title: "Category creation failed",
-          description: msg,
-          variant: "error",
-        });
-      } else {
-        toast({
-          title: "Category created",
-          description: `${newCatName} added to directory categories.`,
-          variant: "success",
-        });
-        setNewCatName("");
-        setNewCatSlug("");
-        await loadData();
-      }
-    } finally {
-      setCatSaving(false);
-    }
-  }
+      },
+    );
 
-  async function handleToggleCategory(cat: Tables<"categories">) {
-    setErrorMsg(null);
-    const res = await fetch(`/api/v1/admin/categories/${cat.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isActive: !cat.is_active }),
-    });
-    if (!res.ok) {
-      setErrorMsg("Unable to update category.");
+    if (!isMountedRef.current) return;
+    setIsMutating(false);
+
+    if (!result.ok) {
+      if (result.aborted) return;
+      setErrorMsg(result.message);
       toast({
-        title: "Category update failed",
-        description: "Unable to update category.",
+        title: "Status update failed",
+        description: result.message,
         variant: "error",
       });
       return;
     }
+
+    toast({
+      title: "Business status updated",
+      description: `${targetAction.business.name} is now ${BUSINESS_STATUS_BADGE[targetAction.nextStatus].label}.`,
+      variant: "success",
+    });
+    setTargetAction(null);
+    setActionReason("");
+    await loadData();
+  }
+
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (catSaving) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
+    const categoryName = newCatName;
+    setCatSaving(true);
+    setErrorMsg(null);
+
+    const result = await fetchJsonSafe<unknown>("/api/v1/admin/categories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      fallbackError: "Unable to create category.",
+      body: JSON.stringify({
+        name: newCatName,
+        slug: newCatSlug,
+        sortOrder: categories.length + 1,
+        isActive: true,
+      }),
+    });
+
+    if (!isMountedRef.current) return;
+    setCatSaving(false);
+
+    if (!result.ok) {
+      if (result.aborted) return;
+      setErrorMsg(result.message);
+      toast({
+        title: "Category creation failed",
+        description: result.message,
+        variant: "error",
+      });
+      return;
+    }
+
+    toast({
+      title: "Category created",
+      description: `${categoryName} added to directory categories.`,
+      variant: "success",
+    });
+    setNewCatName("");
+    setNewCatSlug("");
+    await loadData();
+  }
+
+  async function handleToggleCategory(cat: Tables<"categories">) {
+    if (togglingCategoryId !== null) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
+    setTogglingCategoryId(cat.id);
+    setErrorMsg(null);
+
+    const result = await fetchJsonSafe<unknown>(
+      `/api/v1/admin/categories/${cat.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        fallbackError: "Unable to update category.",
+        body: JSON.stringify({ isActive: !cat.is_active }),
+      },
+    );
+
+    if (!isMountedRef.current) return;
+    setTogglingCategoryId(null);
+
+    if (!result.ok) {
+      if (result.aborted) return;
+      setErrorMsg(result.message);
+      toast({
+        title: "Category update failed",
+        description: result.message,
+        variant: "error",
+      });
+      return;
+    }
+
     toast({
       title: cat.is_active ? "Category disabled" : "Category enabled",
       description: cat.name,
@@ -301,9 +346,17 @@ export function AdminConsole() {
       {errorMsg && (
         <div
           role="alert"
-          className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
         >
-          {errorMsg}
+          <span>{errorMsg}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void loadData()}
+          >
+            Retry
+          </Button>
         </div>
       )}
 
@@ -691,9 +744,14 @@ export function AdminConsole() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => handleToggleCategory(cat)}
+                            disabled={togglingCategoryId !== null}
+                            onClick={() => void handleToggleCategory(cat)}
                           >
-                            {cat.is_active ? "Disable" : "Enable"}
+                            {togglingCategoryId === cat.id
+                              ? "Saving..."
+                              : cat.is_active
+                                ? "Disable"
+                                : "Enable"}
                           </Button>
                         </TableCell>
                       </TableRow>

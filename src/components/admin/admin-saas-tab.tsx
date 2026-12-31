@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Building2,
   Gift,
   IndianRupee,
@@ -49,6 +50,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import { fetchJsonSafe } from "@/lib/http/client-fetch";
 import { formatInrSubunits } from "@/lib/subscriptions/formatters";
 import { formatSubscriptionDate } from "@/lib/subscriptions/ui-helpers";
 import type {
@@ -93,9 +95,15 @@ interface AdminSaasResponse extends AdminSaasOverviewMetrics {
 export function AdminSaasTab() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
   const [data, setData] = useState<AdminSaasResponse | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+  const mutationAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
   // Settings form state
   const [defaultTrialDays, setDefaultTrialDays] = useState("14");
@@ -125,79 +133,95 @@ export function AdminSaasTab() {
     Promise.resolve().then(() => setMounted(true));
   }, []);
 
-  const fetchSaasData = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/saas", { cache: "no-store" });
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.data) {
-      return json.data as AdminSaasResponse;
+  const loadSaas = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+
+    setLoading(true);
+    setErrorMsg(null);
+
+    const result = await fetchJsonSafe<AdminSaasResponse>("/api/v1/admin/saas", {
+      signal: controller.signal,
+      fallbackError:
+        "Unable to load SaaS analytics right now. Please try again.",
+    });
+
+    if (!isMountedRef.current || reqId !== requestSeqRef.current) {
+      return;
     }
-    return null;
+
+    if (!result.ok) {
+      if (result.aborted) {
+        return;
+      }
+      setErrorMsg(result.message);
+      setLoading(false);
+      return;
+    }
+
+    setData(result.data);
+    setDefaultTrialDays(String(result.data.settings.default_trial_days));
+    setGracePeriodDays(String(result.data.settings.grace_period_days));
+    setEnforcePlanLimits(Boolean(result.data.settings.enforce_plan_limits));
+    setErrorMsg(null);
+    setLoading(false);
   }, []);
 
-  const loadSaas = useCallback(async () => {
-    setLoading(true);
-    try {
-      const d = await fetchSaasData();
-      if (d) {
-        setData(d);
-        setDefaultTrialDays(String(d.settings.default_trial_days));
-        setGracePeriodDays(String(d.settings.grace_period_days));
-        setEnforcePlanLimits(Boolean(d.settings.enforce_plan_limits));
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [fetchSaasData]);
-
   useEffect(() => {
-    let active = true;
-    fetchSaasData()
-      .then((d) => {
-        if (!active || !d) return;
-        setData(d);
-        setDefaultTrialDays(String(d.settings.default_trial_days));
-        setGracePeriodDays(String(d.settings.grace_period_days));
-        setEnforcePlanLimits(Boolean(d.settings.enforce_plan_limits));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    isMountedRef.current = true;
+    queueMicrotask(() => {
+      if (isMountedRef.current) {
+        void loadSaas();
+      }
+    });
     return () => {
-      active = false;
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+      mutationAbortRef.current?.abort();
     };
-  }, [fetchSaasData]);
+  }, [loadSaas]);
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
     setSaving(true);
-    try {
-      const res = await fetch("/api/v1/admin/saas", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kind: "settings",
-          defaultTrialDays: Number(defaultTrialDays),
-          gracePeriodDays: Number(gracePeriodDays),
-          enforcePlanLimits,
-        }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        toast({
-          title: "Save failed",
-          description: json?.error?.message ?? "Unable to save settings.",
-          variant: "error",
-        });
-        return;
-      }
+
+    const result = await fetchJsonSafe<unknown>("/api/v1/admin/saas", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      fallbackError: "Unable to save settings.",
+      body: JSON.stringify({
+        kind: "settings",
+        defaultTrialDays: Number(defaultTrialDays),
+        gracePeriodDays: Number(gracePeriodDays),
+        enforcePlanLimits,
+      }),
+    });
+
+    if (!isMountedRef.current) return;
+    setSaving(false);
+
+    if (!result.ok) {
+      if (result.aborted) return;
       toast({
-        title: "Platform billing settings updated",
-        variant: "success",
+        title: "Save failed",
+        description: result.message,
+        variant: "error",
       });
-      await loadSaas();
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    toast({
+      title: "Platform billing settings updated",
+      variant: "success",
+    });
+    await loadSaas();
   }
 
   function openPlanEditor(plan: SubscriptionPlanRecord) {
@@ -209,44 +233,52 @@ export function AdminSaasTab() {
   }
 
   async function handleSavePlan() {
-    if (!editingPlan) return;
+    if (!editingPlan || saving) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    const planName = editingPlan.name;
     setSaving(true);
-    try {
-      const res = await fetch("/api/v1/admin/saas", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kind: "plan",
-          planId: editingPlan.id,
-          name: editingPlan.name,
-          description: planDescription,
-          monthlyPriceSubunits: Math.round(Number(planMonthlyInr) * 100),
-          annualPriceSubunits: Math.round(Number(planAnnualInr) * 100),
-          isPublic: planIsPublic,
-          isActive: editingPlan.is_active,
-          isCustomStartingAt: editingPlan.is_custom_starting_at,
-          features: editingPlan.features,
-          entitlements: editingPlan.entitlements,
-        }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        toast({
-          title: "Plan update failed",
-          description: json?.error?.message ?? "Unable to update plan.",
-          variant: "error",
-        });
-        return;
-      }
+
+    const result = await fetchJsonSafe<unknown>("/api/v1/admin/saas", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      fallbackError: "Unable to update plan.",
+      body: JSON.stringify({
+        kind: "plan",
+        planId: editingPlan.id,
+        name: editingPlan.name,
+        description: planDescription,
+        monthlyPriceSubunits: Math.round(Number(planMonthlyInr) * 100),
+        annualPriceSubunits: Math.round(Number(planAnnualInr) * 100),
+        isPublic: planIsPublic,
+        isActive: editingPlan.is_active,
+        isCustomStartingAt: editingPlan.is_custom_starting_at,
+        features: editingPlan.features,
+        entitlements: editingPlan.entitlements,
+      }),
+    });
+
+    if (!isMountedRef.current) return;
+    setSaving(false);
+
+    if (!result.ok) {
+      if (result.aborted) return;
       toast({
-        title: `${editingPlan.name} updated`,
-        variant: "success",
+        title: "Plan update failed",
+        description: result.message,
+        variant: "error",
       });
-      setEditingPlan(null);
-      await loadSaas();
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    toast({
+      title: `${planName} updated`,
+      variant: "success",
+    });
+    setEditingPlan(null);
+    await loadSaas();
   }
 
   function openOverrideModal(item: AdminSubscriptionItem) {
@@ -263,45 +295,53 @@ export function AdminSaasTab() {
   }
 
   async function handleSubmitOverride() {
-    if (!overrideTarget) return;
+    if (!overrideTarget || saving) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    const targetName = overrideTarget.businessName;
     setSaving(true);
-    try {
-      const res = await fetch(
-        `/api/v1/admin/saas/subscriptions/${overrideTarget.business_id}/override`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            planSlug: overridePlanSlug,
-            billingInterval: overrideInterval,
-            status: overrideStatus,
-            periodDays: Number(overrideDays),
-            reason: overrideReason,
-          }),
-        },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        toast({
-          title: "Override failed",
-          description: json?.error?.message ?? "Unable to override subscription.",
-          variant: "error",
-        });
-        return;
-      }
+
+    const result = await fetchJsonSafe<unknown>(
+      `/api/v1/admin/saas/subscriptions/${overrideTarget.business_id}/override`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        fallbackError: "Unable to override subscription.",
+        body: JSON.stringify({
+          planSlug: overridePlanSlug,
+          billingInterval: overrideInterval,
+          status: overrideStatus,
+          periodDays: Number(overrideDays),
+          reason: overrideReason,
+        }),
+      },
+    );
+
+    if (!isMountedRef.current) return;
+    setSaving(false);
+
+    if (!result.ok) {
+      if (result.aborted) return;
       toast({
-        title: "Subscription overridden & audited",
-        description: `${overrideTarget.businessName} → ${overridePlanSlug} (${overrideStatus})`,
-        variant: "success",
+        title: "Override failed",
+        description: result.message,
+        variant: "error",
       });
-      setOverrideTarget(null);
-      await loadSaas();
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    toast({
+      title: "Subscription overridden & audited",
+      description: `${targetName} → ${overridePlanSlug} (${overrideStatus})`,
+      variant: "success",
+    });
+    setOverrideTarget(null);
+    await loadSaas();
   }
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" />
@@ -311,13 +351,56 @@ export function AdminSaasTab() {
   }
 
   if (!data) {
-    return null;
+    return (
+      <Card className="border-border bg-card">
+        <CardContent className="pt-6">
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                {errorMsg ?? "Unable to load SaaS revenue and subscription analytics."}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void loadSaas()}
+            >
+              Retry
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
   }
 
   const s = data.summary;
 
   return (
     <div className="space-y-6">
+      {errorMsg && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void loadSaas()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold text-foreground">

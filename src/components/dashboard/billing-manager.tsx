@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -13,6 +13,7 @@ import {
   HelpCircle,
   Loader2,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Share2,
   Sparkles,
@@ -48,6 +49,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
+import { fetchJsonSafe } from "@/lib/http/client-fetch";
 import { formatInrSubunits } from "@/lib/subscriptions/formatters";
 import {
   buildReferralShareUrl,
@@ -159,7 +161,22 @@ export function BillingManager({
     initialInterval ?? initialOverview.subscription?.billing_interval ?? "monthly",
   );
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [trialBlockedByServer, setTrialBlockedByServer] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const mutationAbortRef = useRef<AbortController | null>(null);
+  const refreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      refreshAbortRef.current?.abort();
+      mutationAbortRef.current?.abort();
+    };
+  }, []);
 
   // Cancellation dialog state
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
@@ -220,239 +237,318 @@ export function BillingManager({
     : null;
 
   async function refreshOverview() {
-    const res = await fetch(`/api/v1/businesses/${businessId}/subscription`, {
-      cache: "no-store",
-    });
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.data) {
-      setOverview(json.data);
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    const reqId = ++refreshSeqRef.current;
+
+    const result = await fetchJsonSafe<BusinessSubscriptionOverview>(
+      `/api/v1/businesses/${businessId}/subscription`,
+      {
+        signal: controller.signal,
+        fallbackError:
+          "Subscription updated, but refreshing billing details failed. Please click Refresh.",
+      },
+    );
+
+    if (!isMountedRef.current || reqId !== refreshSeqRef.current) {
+      return;
     }
+
+    if (!result.ok) {
+      if (result.aborted) {
+        return;
+      }
+      setRefreshError(result.message);
+      return;
+    }
+
+    setOverview(result.data);
+    setRefreshError(null);
     router.refresh();
   }
 
   async function handleStartTrial() {
     if (busyAction !== null) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction("trial");
-    try {
-      const res = await fetch(
-        `/api/v1/businesses/${businessId}/subscription/trial`,
-        { method: "POST" },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        if (res.status === 409) {
-          setTrialBlockedByServer(true);
-        }
-        toast({
-          title: "Trial unavailable",
-          description: json?.error?.message ?? "Unable to activate free trial.",
-          variant: "error",
-        });
-        await refreshOverview();
+    const result = await fetchJsonSafe<unknown>(
+      `/api/v1/businesses/${businessId}/subscription/trial`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        fallbackError: "Unable to activate free trial.",
+      },
+    );
+
+    if (!isMountedRef.current) return;
+    if (!result.ok) {
+      if (result.aborted) {
+        setBusyAction(null);
         return;
       }
+      if (result.status === 409) {
+        setTrialBlockedByServer(true);
+      }
       toast({
-        title: "Professional trial started",
-        description: `Your ${overview.settings.default_trial_days}-day Professional trial is now active.`,
-        variant: "success",
+        title: "Trial unavailable",
+        description: result.message,
+        variant: "error",
       });
       await refreshOverview();
-    } finally {
-      setBusyAction(null);
+      if (isMountedRef.current) setBusyAction(null);
+      return;
     }
+
+    toast({
+      title: "Professional trial started",
+      description: `Your ${overview.settings.default_trial_days}-day Professional trial is now active.`,
+      variant: "success",
+    });
+    await refreshOverview();
+    if (isMountedRef.current) setBusyAction(null);
   }
 
   async function handleChangePlan(planSlug: string) {
     if (busyAction !== null) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction(`plan:${planSlug}`);
     setInvoiceFeedback(null);
-    try {
-      const res = await fetch(
-        `/api/v1/businesses/${businessId}/subscription/change-plan`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ planSlug, billingInterval: interval }),
-        },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
+
+    const result = await fetchJsonSafe<{
+      outcome?: string;
+      invoiceNumber?: string | null;
+    }>(`/api/v1/businesses/${businessId}/subscription/change-plan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      fallbackError: "Unable to update subscription.",
+      body: JSON.stringify({ planSlug, billingInterval: interval }),
+    });
+
+    if (!isMountedRef.current) return;
+    if (!result.ok) {
+      if (!result.aborted) {
         toast({
           title: "Plan update failed",
-          description: json?.error?.message ?? "Unable to update subscription.",
+          description: result.message,
           variant: "error",
         });
-        return;
       }
-      const outcome = json?.data?.outcome;
-      toast({
-        title:
-          outcome === "activated_free"
-            ? "Switched to Starter"
-            : outcome === "downgrade_scheduled"
-              ? "Downgrade scheduled"
-              : "Upgrade request recorded",
-        description:
-          outcome === "pending_payment_verification"
-            ? `Pending request ${json?.data?.invoiceNumber ?? ""} recorded. Your plan stays ${overview.effectivePlan.name} until activation completes.`
-            : "Your subscription details have been updated.",
-        variant: "success",
-      });
-      await refreshOverview();
-    } finally {
       setBusyAction(null);
+      return;
     }
+
+    const outcome = result.data?.outcome;
+    toast({
+      title:
+        outcome === "activated_free"
+          ? "Switched to Starter"
+          : outcome === "downgrade_scheduled"
+            ? "Downgrade scheduled"
+            : "Upgrade request recorded",
+      description:
+        outcome === "pending_payment_verification"
+          ? `Pending request ${result.data?.invoiceNumber ?? ""} recorded. Your plan stays ${overview.effectivePlan.name} until activation completes.`
+          : "Your subscription details have been updated.",
+      variant: "success",
+    });
+    await refreshOverview();
+    if (isMountedRef.current) setBusyAction(null);
   }
 
   async function handleConfirmCancel() {
     if (busyAction !== null) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction("cancel");
     setCancelError(null);
-    try {
-      const res = await fetch(
-        `/api/v1/businesses/${businessId}/subscription/cancel`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            immediate: false,
-            reason: cancelReason.trim() ? cancelReason.trim() : undefined,
-          }),
-        },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        const message =
-          json?.error?.message ?? "Unable to cancel subscription right now.";
-        setCancelError(message);
+
+    const result = await fetchJsonSafe<{ cancelAtPeriodEnd?: boolean }>(
+      `/api/v1/businesses/${businessId}/subscription/cancel`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        fallbackError: "Unable to cancel subscription right now.",
+        body: JSON.stringify({
+          immediate: false,
+          reason: cancelReason.trim() ? cancelReason.trim() : undefined,
+        }),
+      },
+    );
+
+    if (!isMountedRef.current) return;
+    if (!result.ok) {
+      if (!result.aborted) {
+        setCancelError(result.message);
         toast({
           title: "Cancellation failed",
-          description: message,
+          description: result.message,
           variant: "error",
         });
-        return;
       }
-
-      setCancelDialogOpen(false);
-      setCancelReason("");
-      toast({
-        title: "Subscription cancelled",
-        description: json?.data?.cancelAtPeriodEnd
-          ? "Your plan will remain active until the end of your current billing period."
-          : "Existing appointments and customer records remain completely intact.",
-        variant: "success",
-      });
-      await refreshOverview();
-    } catch {
-      setCancelError("Network error while cancelling subscription.");
-    } finally {
       setBusyAction(null);
+      return;
     }
+
+    setCancelDialogOpen(false);
+    setCancelReason("");
+    toast({
+      title: "Subscription cancelled",
+      description: result.data?.cancelAtPeriodEnd
+        ? "Your plan will remain active until the end of your current billing period."
+        : "Existing appointments and customer records remain completely intact.",
+      variant: "success",
+    });
+    await refreshOverview();
+    if (isMountedRef.current) setBusyAction(null);
   }
 
   async function handleCancelPendingInvoice(inv: SubscriptionInvoiceRecord) {
     if (busyAction !== null || !isInvoiceCancellable(inv)) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction(`cancel-invoice:${inv.id}`);
     setInvoiceFeedback(null);
-    try {
-      const res = await fetch(
-        `/api/v1/businesses/${businessId}/subscription/invoices/${inv.id}/cancel`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        const msg =
-          json?.error?.message ??
-          "Unable to cancel this pending request. Please contact support with your invoice reference.";
-        setInvoiceFeedback({ type: "error", message: msg });
-        toast({
-          title: "Cannot cancel request",
-          description: msg,
-          variant: "error",
-        });
-        await refreshOverview();
+
+    const result = await fetchJsonSafe<unknown>(
+      `/api/v1/businesses/${businessId}/subscription/invoices/${inv.id}/cancel`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        fallbackError:
+          "Unable to cancel this pending request. Please contact support with your invoice reference.",
+        body: JSON.stringify({}),
+      },
+    );
+
+    if (!isMountedRef.current) return;
+    if (!result.ok) {
+      if (result.aborted) {
+        setBusyAction(null);
         return;
       }
-
-      const successMsg = `Pending request ${inv.invoice_number} has been cancelled.`;
-      setInvoiceFeedback({ type: "success", message: successMsg });
+      setInvoiceFeedback({ type: "error", message: result.message });
       toast({
-        title: "Request cancelled",
-        description: successMsg,
-        variant: "success",
+        title: "Cannot cancel request",
+        description: result.message,
+        variant: "error",
       });
       await refreshOverview();
-    } catch {
-      const errMsg = "Network error while cancelling the pending request.";
-      setInvoiceFeedback({ type: "error", message: errMsg });
-    } finally {
-      setBusyAction(null);
+      if (isMountedRef.current) setBusyAction(null);
+      return;
     }
+
+    const successMsg = `Pending request ${inv.invoice_number} has been cancelled.`;
+    setInvoiceFeedback({ type: "success", message: successMsg });
+    toast({
+      title: "Request cancelled",
+      description: successMsg,
+      variant: "success",
+    });
+    await refreshOverview();
+    if (isMountedRef.current) setBusyAction(null);
   }
 
   async function handleReactivate() {
     if (busyAction !== null) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction("reactivate");
-    try {
-      const res = await fetch(
-        `/api/v1/businesses/${businessId}/subscription/reactivate`,
-        { method: "POST" },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
+    const result = await fetchJsonSafe<unknown>(
+      `/api/v1/businesses/${businessId}/subscription/reactivate`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        fallbackError: "Subscription could not be reactivated.",
+      },
+    );
+
+    if (!isMountedRef.current) return;
+    if (!result.ok) {
+      if (!result.aborted) {
         toast({
           title: "Reactivation failed",
-          description:
-            json?.error?.message ?? "Subscription could not be reactivated.",
+          description: result.message,
           variant: "error",
         });
-        return;
       }
-      toast({
-        title: "Subscription reactivated",
-        description: "Your subscription status is active again.",
-        variant: "success",
-      });
-      await refreshOverview();
-    } finally {
       setBusyAction(null);
+      return;
     }
+
+    toast({
+      title: "Subscription reactivated",
+      description: "Your subscription status is active again.",
+      variant: "success",
+    });
+    await refreshOverview();
+    if (isMountedRef.current) setBusyAction(null);
   }
 
   async function handleGenerateReferral() {
     if (busyAction !== null) return;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction("referral");
-    try {
-      const res = await fetch(`/api/v1/businesses/${businessId}/referrals`, {
-        method: "POST",
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.data?.referral) {
+    const result = await fetchJsonSafe<{
+      referral?: { referralCode: string; isActive: boolean };
+    }>(`/api/v1/businesses/${businessId}/referrals`, {
+      method: "POST",
+      signal: controller.signal,
+      fallbackError: "Unable to generate referral code.",
+    });
+
+    if (!isMountedRef.current) return;
+    if (!result.ok) {
+      if (!result.aborted) {
         toast({
           title: "Referral unavailable",
-          description:
-            json?.error?.message ?? "Unable to generate referral code.",
+          description: result.message,
           variant: "error",
         });
-        return;
       }
-      setReferral({
-        referral_code: json.data.referral.referralCode,
-        is_active: json.data.referral.isActive,
-        created_at: new Date().toISOString(),
-      });
-      toast({
-        title: "Referral code ready",
-        description: `Share ${json.data.referral.referralCode} with fellow businesses.`,
-        variant: "success",
-      });
-    } finally {
       setBusyAction(null);
+      return;
     }
+
+    if (!result.data?.referral) {
+      toast({
+        title: "Referral unavailable",
+        description: "Unable to generate referral code.",
+        variant: "error",
+      });
+      setBusyAction(null);
+      return;
+    }
+
+    setReferral({
+      referral_code: result.data.referral.referralCode,
+      is_active: result.data.referral.isActive,
+      created_at: new Date().toISOString(),
+    });
+    toast({
+      title: "Referral code ready",
+      description: `Share ${result.data.referral.referralCode} with fellow businesses.`,
+      variant: "success",
+    });
+    setBusyAction(null);
   }
 
   async function handleCopyText(
@@ -536,6 +632,24 @@ export function BillingManager({
           pending upgrade requests, and business referral link.
         </p>
       </div>
+
+      {refreshError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <span>{refreshError}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void refreshOverview()}
+          >
+            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+            Refresh
+          </Button>
+        </div>
+      )}
 
       {!overview.schemaReady && (
         <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">

@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { CreditCard, Loader2, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, CreditCard, Loader2, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +24,7 @@ import {
   getPaymentOrderStatusBadge,
   getPaymentRefundStatusBadge,
 } from "@/lib/constants/business";
+import { fetchJsonSafe } from "@/lib/http/client-fetch";
 
 interface AdminPaymentAccount {
   id: string;
@@ -72,8 +73,18 @@ interface AdminWebhookEvent {
   received_at: string;
 }
 
+interface AdminPaymentsPayload {
+  paymentsEnabled: boolean;
+  schemaReady: boolean;
+  accounts: AdminPaymentAccount[];
+  attentionOrders: AdminAttentionOrder[];
+  refundAttempts: AdminRefundAttempt[];
+  webhookEvents: AdminWebhookEvent[];
+}
+
 export function AdminPaymentsTab() {
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   const [schemaReady, setSchemaReady] = useState(false);
   const [accounts, setAccounts] = useState<AdminPaymentAccount[]>([]);
@@ -81,50 +92,63 @@ export function AdminPaymentsTab() {
   const [refundAttempts, setRefundAttempts] = useState<AdminRefundAttempt[]>([]);
   const [webhookEvents, setWebhookEvents] = useState<AdminWebhookEvent[]>([]);
 
-  const fetchPayments = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/payments", { cache: "no-store" });
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.data) {
-      setPaymentsEnabled(Boolean(json.data.paymentsEnabled));
-      setSchemaReady(Boolean(json.data.schemaReady));
-      setAccounts(json.data.accounts ?? []);
-      setAttentionOrders(json.data.attentionOrders ?? []);
-      setRefundAttempts(json.data.refundAttempts ?? []);
-      setWebhookEvents(json.data.webhookEvents ?? []);
-    }
-  }, []);
+  const isMountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+
     setLoading(true);
-    try {
-      await fetchPayments();
-    } finally {
-      setLoading(false);
+    setErrorMsg(null);
+
+    const result = await fetchJsonSafe<AdminPaymentsPayload>(
+      "/api/v1/admin/payments",
+      {
+        signal: controller.signal,
+        fallbackError:
+          "Unable to load payment governance telemetry right now. Please retry.",
+      },
+    );
+
+    if (!isMountedRef.current || reqId !== requestSeqRef.current) {
+      return;
     }
-  }, [fetchPayments]);
+
+    if (!result.ok) {
+      if (result.aborted) {
+        return;
+      }
+      setErrorMsg(result.message);
+      setLoading(false);
+      return;
+    }
+
+    setPaymentsEnabled(Boolean(result.data.paymentsEnabled));
+    setSchemaReady(Boolean(result.data.schemaReady));
+    setAccounts(result.data.accounts ?? []);
+    setAttentionOrders(result.data.attentionOrders ?? []);
+    setRefundAttempts(result.data.refundAttempts ?? []);
+    setWebhookEvents(result.data.webhookEvents ?? []);
+    setErrorMsg(null);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/v1/admin/payments", { cache: "no-store" })
-      .then(async (res) => {
-        const json = await res.json().catch(() => null);
-        if (!active) return;
-        if (res.ok && json?.data) {
-          setPaymentsEnabled(Boolean(json.data.paymentsEnabled));
-          setSchemaReady(Boolean(json.data.schemaReady));
-          setAccounts(json.data.accounts ?? []);
-          setAttentionOrders(json.data.attentionOrders ?? []);
-          setRefundAttempts(json.data.refundAttempts ?? []);
-          setWebhookEvents(json.data.webhookEvents ?? []);
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    isMountedRef.current = true;
+    queueMicrotask(() => {
+      if (isMountedRef.current) {
+        void load();
+      }
+    });
     return () => {
-      active = false;
+      isMountedRef.current = false;
+      abortRef.current?.abort();
     };
-  }, []);
+  }, [load]);
 
   return (
     <Card className="border-border bg-card">
@@ -155,6 +179,24 @@ export function AdminPaymentsTab() {
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
             Loading payment governance telemetry...
+          </div>
+        ) : errorMsg ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void load()}
+            >
+              Retry
+            </Button>
           </div>
         ) : !paymentsEnabled || !schemaReady ? (
           <EmptyState

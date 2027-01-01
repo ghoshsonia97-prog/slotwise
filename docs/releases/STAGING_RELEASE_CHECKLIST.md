@@ -1,14 +1,14 @@
 # Slotwise — Staging Release Checklist
 
-## 1. Current Staging Infrastructure Blocker Status
-Before running this checklist against a hosted preview/staging environment, provision:
-1. A **dedicated Supabase staging project** (never substitute production `ebxsmlcukmywxjsvjuzi`).
-2. A **linked Vercel staging/preview environment** (currently no `.vercel/` link or `.github/workflows/` CI/CD exists, and `vercel` / `gh` CLI tools are not installed locally).
-3. An isolated Git staging branch or Vercel Preview promotion workflow so pushing does not unintentionally deploy directly to production against an unmigrated database.
+## 1. Current Staging Infrastructure Status (Updated for Commit `f44715b`)
+Historical baseline (Phase 1): originally drafted before staging provisioning (`01–16`). Current verified staging infrastructure:
+1. **Dedicated Staging Supabase Project:** `osnbqmlbvivqtsnwtlla` (`https://osnbqmlbvivqtsnwtlla.supabase.co`), isolated from production `ebxsmlcukmywxjsvjuzi`, with **`31/31`** canonical migrations applied (`20261212100611` through `20270101201110`; `20270101201110` pending Git commit in `supabase/migrations/`).
+2. **Dedicated Staging Vercel Project:** `slotwise-staging` (`prj_mGanuxUq4I43mZ1mt8gzi6XSucCT`), deployed cleanly on `staging` @ `f44715bcd12b1c5b26b843a374ede75517e01709` (`dpl_FU73kFGBcJR3kaE3DCYEtsgdp33x` `Ready` / `Latest` at `https://slotwise-staging.vercel.app/`).
+3. **Branch Isolation & Completed vs. Pending Checks:** `vercel.json` pins automatic deployments to `staging` (`"main": false, "staging": true`). Completed checks include Platform Admin live acceptance (`338f126`), Owner Pass 1–2 tenant/admin/cache isolation (`f2ef55c`), email suppress short-circuiting (`f947637`), Team hydration fix (`85351eb`), and live `f44715b` smoke QA. **Remaining pending/blocked items:** live Resend email routing (`EMAIL_ISOLATION_MODE` remains `suppress` while domain/routing QA is pending) and Razorpay Partner Sandbox QA (`RAZORPAY_PAYMENTS_ENABLED=false`, `SUBSCRIPTION_BILLING_ENABLED=false`).
 
 ## 2. Staging Database Preparation
 1. Verify the staging Supabase project reference is **not** `ebxsmlcukmywxjsvjuzi`.
-2. Replay/apply migrations `01–16` chronologically (`20261212100611` through `20261220193804`), excluding `supabase/drafts/`.
+2. Replay/apply all canonical migrations in `supabase/migrations/` chronologically (`20261212100611` through `20270101201110`, `31/31`), excluding `supabase/drafts/`.
 3. Verify `private.platform_config.storage_origin` in staging points to the staging Supabase API origin (`https://<staging-ref>.supabase.co`) so business media URL validation matches staging Storage.
 4. Verify ACLs:
    - `public.rls_auto_enable()` has no `EXECUTE` for `public`, `anon`, or `authenticated`.
@@ -48,10 +48,10 @@ Use disposable test accounts only; clean up created test records after completio
 
 ## 7. Staging Rollback Strategy
 1. **Application rollback:** Re-promote the previous verified Vercel staging deployment artifact or revert the staging branch commit and redeploy.
-2. **Database rollback:** Prefer forward corrective migrations rather than resetting shared staging data unless disposable staging is intentionally wiped and replayed (`01–16`). Never restore `PUBLIC` execution privileges on functions locked down by Migrations 15–16.
+2. **Database rollback:** Prefer forward corrective migrations rather than resetting shared staging data unless disposable staging is intentionally wiped and replayed from canonical `supabase/migrations/`. Never restore `PUBLIC` execution privileges on functions locked down by Migrations 15–16 or legacy table/sequence grants.
 
 ## 8. Staging Sign-Off Criteria
 Staging sign-off is complete ONLY when all of the following pass on the isolated staging deployment:
-1. Dedicated staging Supabase project (distinct from `ebxsmlcukmywxjsvjuzi`) has Migrations `01–16` applied cleanly and zero `0028`/`0029` advisor warnings.
-2. Staging Vercel build deploys from the reconciled commit without errors and uses staging-only environment variables.
-3. Every item in Section 5 passes using staging test data with zero `5xx` responses, hydration mismatches, or token/DB leaks, and created test records are cleaned up.
+1. Dedicated staging Supabase project (`osnbqmlbvivqtsnwtlla`, distinct from `ebxsmlcukmywxjsvjuzi`) has all **`31/31`** canonical migrations (`20261212100611`–`20270101201110`) applied cleanly and zero `0028`/`0029` advisor warnings.
+2. Staging Vercel build (`slotwise-staging`) deploys from the verified `staging` commit (`f44715bcd12b1c5b26b843a374ede75517e01709` / subsequent reconciled commit) without errors and uses staging-only environment variables (`Ready` at `https://slotwise-staging.vercel.app/`).
+3. Public health, security headers, fail-closed `503`/`401` guards, Owner billing/reload persistence & `/admin` `403` isolation, Team hydration safety, Platform Admin `/admin` (`SaaS & Plans`) acceptance (all verified), **plus remaining blockers** — Resend live QA routing acceptance and Razorpay Partner Sandbox E2E QA — pass using staging test data with zero `5xx` responses or token/DB leaks.

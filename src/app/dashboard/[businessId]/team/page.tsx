@@ -65,6 +65,7 @@ async function TeamPageContent({
     >
       <TeamManager
         businessId={ctx.business.id}
+        businessTimezone={ctx.business.timezone}
         primaryOwnerId={ctx.business.owner_id}
         isOwner={isOwner}
         initialMembers={rawMembers.map((m) => ({

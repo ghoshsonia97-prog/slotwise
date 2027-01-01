@@ -42,6 +42,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import { formatSubscriptionDate } from "@/lib/subscriptions/ui-helpers";
 import type { InviteStatus, MemberRole } from "@/types/database";
 
 export interface TeamMemberItem {
@@ -68,6 +69,7 @@ export interface StaffInviteItem {
 
 interface TeamManagerProps {
   businessId: string;
+  businessTimezone?: string | null;
   primaryOwnerId: string;
   isOwner: boolean;
   initialMembers: TeamMemberItem[];
@@ -76,6 +78,7 @@ interface TeamManagerProps {
 
 export function TeamManager({
   businessId,
+  businessTimezone,
   primaryOwnerId,
   isOwner,
   initialMembers,
@@ -613,7 +616,10 @@ export function TeamManager({
                             </Badge>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground tabular-nums">
-                            {new Date(inv.expires_at).toLocaleDateString()}
+                            {formatSubscriptionDate(
+                              inv.expires_at,
+                              businessTimezone,
+                            )}
                           </TableCell>
                           <TableCell className="text-right">
                             {inv.status === "pending" && (

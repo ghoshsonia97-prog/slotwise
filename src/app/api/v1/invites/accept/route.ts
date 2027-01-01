@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { isUserEmailVerified, requireApiUser } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (!isUserEmailVerified(user) || !user.email) {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "Verify your account email address before accepting a staff invitation.",
       403,
@@ -60,12 +60,12 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = acceptStaffInviteSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid invitation token.",
       400,
@@ -90,11 +90,11 @@ export async function POST(request: NextRequest) {
   if (!rpcErr) {
     const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
     if (!row) {
-      return apiError("INTERNAL_ERROR", "Unable to process invitation.", 500);
+      return apiPrivateError("INTERNAL_ERROR", "Unable to process invitation.", 500);
     }
 
     if (row.outcome !== "ACCEPTED") {
-      return apiError(
+      return apiPrivateError(
         (row.outcome as
           | "NOT_FOUND"
           | "FORBIDDEN"
@@ -113,7 +113,7 @@ export async function POST(request: NextRequest) {
       !row.invite_id ||
       !row.role
     ) {
-      return apiError("INTERNAL_ERROR", "Incomplete invitation acceptance result.", 500);
+      return apiPrivateError("INTERNAL_ERROR", "Incomplete invitation acceptance result.", 500);
     }
 
     const resolvedDisplayName = row.resolved_display_name || "Team Member";
@@ -139,7 +139,7 @@ export async function POST(request: NextRequest) {
       }),
     ]);
 
-    return apiSuccess({
+    return apiPrivateSuccess({
       businessId: row.business_id,
       businessName: row.business_name,
       memberId: row.member_id,
@@ -149,7 +149,7 @@ export async function POST(request: NextRequest) {
 
   if (rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
     console.error("[invites/accept] RPC failed:", rpcErr.message);
-    return apiError("INTERNAL_ERROR", "Unable to accept invitation.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to accept invitation.", 500);
   }
 
   const { data: invite, error: inviteErr } = await admin
@@ -159,11 +159,11 @@ export async function POST(request: NextRequest) {
     .maybeSingle();
 
   if (inviteErr || !invite) {
-    return apiError("NOT_FOUND", "Invitation not found or invalid.", 404);
+    return apiPrivateError("NOT_FOUND", "Invitation not found or invalid.", 404);
   }
 
   if (invite.email.trim().toLowerCase() !== user.email.trim().toLowerCase()) {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "This invitation was sent to a different email address.",
       403,
@@ -171,7 +171,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (invite.status !== "pending") {
-    return apiError(
+    return apiPrivateError(
       "POLICY_VIOLATION",
       `This invitation has already been ${invite.status}.`,
       409,
@@ -184,7 +184,7 @@ export async function POST(request: NextRequest) {
       .update({ status: "expired" })
       .eq("id", invite.id)
       .eq("status", "pending");
-    return apiError(
+    return apiPrivateError(
       "POLICY_VIOLATION",
       "This invitation has expired. Ask the business owner to send a new one.",
       410,
@@ -201,7 +201,7 @@ export async function POST(request: NextRequest) {
     !business ||
     (business.status !== "active" && business.status !== "pending_verification")
   ) {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "This business is currently unable to accept new team members.",
       403,
@@ -216,7 +216,7 @@ export async function POST(request: NextRequest) {
     .maybeSingle();
 
   if (existingMember?.is_active) {
-    return apiError(
+    return apiPrivateError(
       "SLOT_CONFLICT",
       "You are already an active member of this business workspace.",
       409,
@@ -235,7 +235,7 @@ export async function POST(request: NextRequest) {
     enforcePlanLimits: subOverview.settings.enforce_plan_limits,
   });
   if (!seatQuota.allowed) {
-    return apiError(
+    return apiPrivateError(
       "POLICY_VIOLATION",
       `This business has reached the ${subOverview.effectivePlan.name} team seat limit (${seatQuota.limit} active). Ask the business owner to upgrade their subscription plan.`,
       403,
@@ -257,7 +257,7 @@ export async function POST(request: NextRequest) {
     .maybeSingle();
 
   if (claimErr || !claimedInvite) {
-    return apiError(
+    return apiPrivateError(
       "POLICY_VIOLATION",
       "Invitation could not be claimed because it was modified concurrently.",
       409,
@@ -289,7 +289,7 @@ export async function POST(request: NextRequest) {
       .select("id")
       .single();
     if (reactivateErr || !reactivated) {
-      return apiError(
+      return apiPrivateError(
         "INTERNAL_ERROR",
         "Unable to reactivate your team membership.",
         500,
@@ -309,7 +309,7 @@ export async function POST(request: NextRequest) {
       .select("id")
       .single();
     if (insertErr || !inserted) {
-      return apiError(
+      return apiPrivateError(
         "INTERNAL_ERROR",
         "Unable to create your team membership.",
         500,
@@ -340,7 +340,7 @@ export async function POST(request: NextRequest) {
     }),
   ]);
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     businessId: business.id,
     businessName: business.name,
     memberId,

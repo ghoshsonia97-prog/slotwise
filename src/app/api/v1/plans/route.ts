@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import {
   DEFAULT_BILLING_SETTINGS,
@@ -49,20 +48,20 @@ export async function GET() {
   }
 
   const plans = (plansRes.data ?? []).map(mapPlanRow);
-  const res = apiSuccess({
-    schemaReady: true,
-    plans: plans.length > 0 ? plans : [FALLBACK_STARTER_PLAN],
-    settings: settingsRes.data
-      ? {
-          default_trial_days: Number(settingsRes.data.default_trial_days),
-          grace_period_days: Number(settingsRes.data.grace_period_days),
-          enforce_plan_limits: Boolean(settingsRes.data.enforce_plan_limits),
-        }
-      : DEFAULT_BILLING_SETTINGS,
-  });
-
-  return NextResponse.json(await res.json(), {
-    status: 200,
-    headers: { "Cache-Control": "no-store" },
-  });
+  return apiSuccess(
+    {
+      schemaReady: true,
+      plans: plans.length > 0 ? plans : [FALLBACK_STARTER_PLAN],
+      settings: settingsRes.data
+        ? {
+            default_trial_days: Number(settingsRes.data.default_trial_days),
+            grace_period_days: Number(settingsRes.data.grace_period_days),
+            enforce_plan_limits: Boolean(settingsRes.data.enforce_plan_limits),
+          }
+        : DEFAULT_BILLING_SETTINGS,
+    },
+    200,
+    undefined,
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }

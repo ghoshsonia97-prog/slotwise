@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -38,7 +38,7 @@ export async function GET(
   ]);
 
   if (membersRes.error || invitesRes.error) {
-    return apiError("INTERNAL_ERROR", "Unable to load team roster.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load team roster.", 500);
   }
 
   const members = membersRes.data ?? [];
@@ -57,7 +57,7 @@ export async function GET(
     }
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     isOwner,
     primaryOwnerId: business.owner_id,
     members: members.map((m) => ({

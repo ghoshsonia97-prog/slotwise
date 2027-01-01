@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { after } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
@@ -18,7 +18,7 @@ export async function POST(
   const { businessId, appointmentId } = await context.params;
   const validAppointment = uuidSchema.safeParse(appointmentId);
   if (!validAppointment.success) {
-    return apiError("BAD_REQUEST", "Invalid appointment identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid appointment identifier.", 400);
   }
 
   const { user, supabase, business, errorResponse } =
@@ -28,7 +28,7 @@ export async function POST(
   }
 
   if (business.status !== "active") {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "Appointments can only be rescheduled for verified active businesses.",
       403,
@@ -62,12 +62,12 @@ export async function POST(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = rescheduleAppointmentSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid reschedule details.",
       400,
@@ -84,14 +84,14 @@ export async function POST(
     .maybeSingle();
 
   if (fetchErr) {
-    return apiError("INTERNAL_ERROR", "Unable to inspect appointment.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to inspect appointment.", 500);
   }
   if (!existing) {
-    return apiError("NOT_FOUND", "Appointment not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Appointment not found.", 404);
   }
 
   if (existing.status !== "pending" && existing.status !== "confirmed") {
-    return apiError(
+    return apiPrivateError(
       "POLICY_VIOLATION",
       "Only pending or confirmed appointments can be rescheduled.",
       409,
@@ -109,19 +109,19 @@ export async function POST(
 
   if (rpcErr || !updated) {
     if (rpcErr?.code === "P0002") {
-      return apiError("NOT_FOUND", rpcErr.message || "Appointment or business not found.", 404);
+      return apiPrivateError("NOT_FOUND", rpcErr.message || "Appointment or business not found.", 404);
     }
     if (rpcErr?.code === "22023") {
-      return apiError("BAD_REQUEST", rpcErr.message || "Invalid reschedule time window.", 400);
+      return apiPrivateError("BAD_REQUEST", rpcErr.message || "Invalid reschedule time window.", 400);
     }
     if (rpcErr?.code === "23P01") {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         rpcErr.message || "The requested time slot conflicts with an existing booking or shift.",
         409,
       );
     }
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to reschedule appointment right now.",
       500,
@@ -148,5 +148,5 @@ export async function POST(
     void flushPendingNotificationsSafely({ limit: 5 });
   }
 
-  return apiSuccess({ appointment: updated });
+  return apiPrivateSuccess({ appointment: updated });
 }

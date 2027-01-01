@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   EXCLUDED_UNPAID_APPOINTMENTS_OR_FILTER,
@@ -110,14 +110,14 @@ export async function GET(
     servicesRes.error ||
     hoursRes.error
   ) {
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to load business dashboard overview.",
       500,
     );
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     business,
     membership,
     category: categoryRes.data ?? null,

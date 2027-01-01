@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import {
-  apiError,
-  apiSuccess,
+  apiPrivateError,
+  apiPrivateSuccess,
   formatFieldValidationSummary,
 } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
@@ -39,10 +39,10 @@ export async function GET(
     .order("created_at", { ascending: true });
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to load services.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to load services.", 500);
   }
 
-  return apiSuccess({ services: services ?? [] });
+  return apiPrivateSuccess({ services: services ?? [] });
 }
 
 export async function POST(
@@ -63,13 +63,13 @@ export async function POST(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = createServiceSchema.safeParse(body);
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors;
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       formatFieldValidationSummary(fieldErrors, SERVICE_FIELD_LABELS),
       400,
@@ -97,7 +97,7 @@ export async function POST(
     .single();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to create service.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to create service.", 500);
   }
 
   const admin = createSupabaseAdminClient();
@@ -110,5 +110,5 @@ export async function POST(
     metadata: { name: service.name, mode: service.mode },
   });
 
-  return apiSuccess({ service }, 201);
+  return apiPrivateSuccess({ service }, 201);
 }

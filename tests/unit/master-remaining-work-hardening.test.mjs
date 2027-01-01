@@ -534,3 +534,101 @@ test("Hardened UX, SEO, error boundaries, and availability source guards exist",
   const storefrontView = fs.readFileSync(path.join(ROOT, "src/components/storefront/storefront-view.tsx"), "utf8");
   assert.match(storefrontView, /--primary-foreground/);
 });
+
+test("Private business and invite API routes consistently emit Cache-Control: private, no-store", async () => {
+  const privateRoutes = [
+    "src/app/api/v1/businesses/route.ts",
+    "src/app/api/v1/businesses/[businessId]/overview/route.ts",
+    "src/app/api/v1/businesses/[businessId]/settings/route.ts",
+    "src/app/api/v1/businesses/[businessId]/hours/route.ts",
+    "src/app/api/v1/businesses/[businessId]/closures/route.ts",
+    "src/app/api/v1/businesses/[businessId]/closures/[closureId]/route.ts",
+    "src/app/api/v1/businesses/[businessId]/services/route.ts",
+    "src/app/api/v1/businesses/[businessId]/services/[serviceId]/route.ts",
+    "src/app/api/v1/businesses/[businessId]/team/route.ts",
+    "src/app/api/v1/businesses/[businessId]/team/[memberId]/route.ts",
+    "src/app/api/v1/businesses/[businessId]/invites/route.ts",
+    "src/app/api/v1/businesses/[businessId]/invites/[inviteId]/route.ts",
+    "src/app/api/v1/businesses/[businessId]/media/route.ts",
+    "src/app/api/v1/businesses/[businessId]/appointments/[appointmentId]/status/route.ts",
+    "src/app/api/v1/businesses/[businessId]/appointments/[appointmentId]/reschedule/route.ts",
+    "src/app/api/v1/invites/accept/route.ts",
+  ];
+
+  for (const rel of privateRoutes) {
+    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.doesNotMatch(src, /\bapiSuccess\(/, `${rel} must use apiPrivateSuccess`);
+    assert.doesNotMatch(src, /\bapiError\(/, `${rel} must use apiPrivateError`);
+    assert.doesNotMatch(src, /\bNextResponse\.json\(/, `${rel} must not use raw NextResponse.json`);
+  }
+
+  // Runtime check on /api/v1/businesses (unauthenticated fallback + invalid JSON)
+  const businessesRoute = loadTsModule("src/app/api/v1/businesses/route.ts", {
+    "@/lib/auth/guards": {
+      requireApiUser: async () => ({ user: null, supabase: {}, errorResponse: null }),
+      isUserEmailVerified: () => true,
+    },
+    "@/lib/auth/rate-limit": {
+      resolveRequiredClientIp: () => ({ ip: "203.0.113.10", ipHash: "ip_h" }),
+      enforceRateLimits: async () => ({ allowed: true }),
+      createRateLimitResponse: () => MockNextResponse.json({}, { status: 429 }),
+    },
+    "@/lib/supabase/admin": { createSupabaseAdminClient: () => ({}) },
+    "@/lib/subscriptions/referrals": { attributeBusinessReferral: async () => ({ attributed: false, reason: null }) },
+  });
+  const unauthBiz = await businessesRoute.POST(
+    new Request("https://slotwise-staging.vercel.app/api/v1/businesses", { method: "POST" }),
+  );
+  assert.equal(unauthBiz.status, 401);
+  assert.equal(unauthBiz.headers.get("cache-control"), "private, no-store");
+  assert.equal((await unauthBiz.json()).error.code, "UNAUTHORIZED");
+
+  // Runtime check on /api/v1/plans (no-store header without redundant JSON re-parse)
+  const plansRoute = loadTsModule("src/app/api/v1/plans/route.ts", {
+    "@/lib/supabase/server": {
+      createSupabaseServerClient: async () => ({
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: async () => ({
+                  data: [
+                    {
+                      id: "p1",
+                      slug: "starter",
+                      name: "Starter",
+                      description: "Free",
+                      monthly_price_subunits: 0,
+                      annual_price_subunits: 0,
+                      max_staff_members: 1,
+                      max_services: 3,
+                      max_monthly_appointments: 50,
+                      analytics_tier: "basic",
+                      custom_branding: false,
+                      automated_reminders: false,
+                      priority_support: false,
+                      is_public: true,
+                      is_active: true,
+                      sort_order: 1,
+                    },
+                  ],
+                  error: null,
+                }),
+              }),
+              maybeSingle: async () => ({
+                data: { default_trial_days: 14, grace_period_days: 3, enforce_plan_limits: false },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+    },
+  });
+  const plansRes = await plansRoute.GET();
+  assert.equal(plansRes.status, 200);
+  assert.equal(plansRes.headers.get("cache-control"), "no-store");
+  const plansJson = await plansRes.json();
+  assert.equal(plansJson.data.schemaReady, true);
+  assert.equal(plansJson.data.plans[0].slug, "starter");
+});

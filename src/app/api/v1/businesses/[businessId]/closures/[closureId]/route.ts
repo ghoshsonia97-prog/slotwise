@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { uuidSchema } from "@/schemas/common";
@@ -11,7 +11,7 @@ export async function DELETE(
   const { businessId, closureId } = await context.params;
   const validClosureId = uuidSchema.safeParse(closureId);
   if (!validClosureId.success) {
-    return apiError("BAD_REQUEST", "Invalid closure identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid closure identifier.", 400);
   }
 
   const { user, supabase, business, errorResponse } =
@@ -32,11 +32,11 @@ export async function DELETE(
     .maybeSingle();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to remove closure.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to remove closure.", 500);
   }
 
   if (!deleted) {
-    return apiError("NOT_FOUND", "Closure not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Closure not found.", 404);
   }
 
   const admin = createSupabaseAdminClient();
@@ -48,5 +48,5 @@ export async function DELETE(
     target_id: deleted.id,
   });
 
-  return apiSuccess({ removedId: deleted.id });
+  return apiPrivateSuccess({ removedId: deleted.id });
 }

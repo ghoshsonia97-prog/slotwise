@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import {
-  apiError,
-  apiSuccess,
+  apiPrivateError,
+  apiPrivateSuccess,
   formatFieldValidationSummary,
 } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
@@ -92,14 +92,14 @@ export async function GET(
   ]);
 
   if (hoursRes.error || closuresRes.error || categoriesRes.error) {
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to load business settings.",
       500,
     );
   }
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     business,
     membership,
     hours: hoursRes.data ?? [],
@@ -120,7 +120,7 @@ export async function PATCH(
   }
 
   if (business.status === "suspended" || business.status === "archived") {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       `Business settings cannot be modified while status is ${business.status}.`,
       403,
@@ -131,13 +131,13 @@ export async function PATCH(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = updateBusinessSettingsSchema.safeParse(body);
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors;
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       formatFieldValidationSummary(fieldErrors, SETTINGS_FIELD_LABELS),
       400,
@@ -151,7 +151,7 @@ export async function PATCH(
   );
 
   if (hasPolicyUpdates && business.status !== "active") {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "Booking, marketplace visibility, and queue policy settings are reserved for verified active businesses.",
       403,
@@ -181,7 +181,7 @@ export async function PATCH(
       overview.settings.enforce_plan_limits &&
       !overview.entitlements.custom_branding
     ) {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         "Custom storefront branding requires a Professional or higher subscription plan.",
         403,
@@ -193,7 +193,7 @@ export async function PATCH(
       overview.settings.enforce_plan_limits &&
       !overview.entitlements.automated_reminders
     ) {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         "Automated appointment reminder emails require a Professional or higher subscription plan.",
         403,
@@ -209,7 +209,7 @@ export async function PATCH(
     .maybeSingle();
 
   if (catError || !category) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       "Selected category is invalid or inactive.",
       400,
@@ -325,7 +325,7 @@ export async function PATCH(
   }
 
   if (updateError) {
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to save business profile changes.",
       500,
@@ -350,5 +350,5 @@ export async function PATCH(
     },
   });
 
-  return apiSuccess({ business: updatedBusiness });
+  return apiPrivateSuccess({ business: updatedBusiness });
 }

@@ -1,5 +1,5 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { type NextRequest } from "next/server";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { isUserEmailVerified, requireApiUser } from "@/lib/auth/guards";
 import {
   createRateLimitResponse,
@@ -58,11 +58,14 @@ function formatFieldValidationSummary(
 export async function POST(request: NextRequest) {
   const { user, supabase, errorResponse } = await requireApiUser();
   if (errorResponse || !user) {
-    return errorResponse ?? NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return (
+      errorResponse ??
+      apiPrivateError("UNAUTHORIZED", "Authentication required.", 401)
+    );
   }
 
   if (!isUserEmailVerified(user)) {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       "Verify your email address before registering a business.",
       403,
@@ -73,13 +76,13 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = createBusinessSchema.safeParse(body);
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors;
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       formatFieldValidationSummary(fieldErrors),
       400,
@@ -125,7 +128,7 @@ export async function POST(request: NextRequest) {
     .eq("status", "pending_verification");
 
   if (pendingCountError) {
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to verify existing pending registrations.",
       500,
@@ -147,7 +150,7 @@ export async function POST(request: NextRequest) {
     .maybeSingle();
 
   if (catError || !category) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       "Selected category is invalid or inactive.",
       400,
@@ -191,14 +194,14 @@ export async function POST(request: NextRequest) {
       );
     }
     if (createError.code === "23505") {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         "This business URL slug is already taken. Please choose another.",
         409,
         { field: "slug" },
       );
     }
-    return apiError("INTERNAL_ERROR", "Unable to register business.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to register business.", 500);
   }
 
   const { error: hoursError } = await supabase.from("business_hours").insert(
@@ -214,7 +217,7 @@ export async function POST(request: NextRequest) {
   if (hoursError) {
     // Compensating rollback so partial registrations never persist
     await admin.from("businesses").delete().eq("id", business.id);
-    return apiError(
+    return apiPrivateError(
       "INTERNAL_ERROR",
       "Unable to initialize default business hours. Registration rolled back.",
       500,
@@ -252,5 +255,5 @@ export async function POST(request: NextRequest) {
     },
   });
 
-  return apiSuccess({ business, referralAttribution }, 201);
+  return apiPrivateSuccess({ business, referralAttribution }, 201);
 }

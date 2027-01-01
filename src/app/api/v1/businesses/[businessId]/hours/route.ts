@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { updateBusinessHoursSchema } from "@/schemas/business";
@@ -22,20 +22,20 @@ export async function PUT(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = updateBusinessHoursSchema.safeParse(body);
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0]?.message ?? "Invalid operating hours.";
-    return apiError("BAD_REQUEST", firstIssue, 400, {
+    return apiPrivateError("BAD_REQUEST", firstIssue, 400, {
       issues: parsed.error.flatten().fieldErrors,
     });
   }
 
   const days = new Set(parsed.data.hours.map((h) => h.dayOfWeek));
   if (days.size !== 7) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       "Each day of the week (Sunday through Saturday) must appear exactly once.",
       400,
@@ -57,7 +57,7 @@ export async function PUT(
     .order("day_of_week", { ascending: true });
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to update operating hours.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to update operating hours.", 500);
   }
 
   const admin = createSupabaseAdminClient();
@@ -70,5 +70,5 @@ export async function PUT(
     metadata: { daysUpdated: 7 },
   });
 
-  return apiSuccess({ hours: updatedHours ?? [] });
+  return apiPrivateSuccess({ hours: updatedHours ?? [] });
 }

@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import {
-  apiError,
-  apiSuccess,
+  apiPrivateError,
+  apiPrivateSuccess,
   formatFieldValidationSummary,
 } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
@@ -16,7 +16,7 @@ export async function PATCH(
   const { businessId, serviceId } = await context.params;
   const validServiceId = uuidSchema.safeParse(serviceId);
   if (!validServiceId.success) {
-    return apiError("BAD_REQUEST", "Invalid service identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid service identifier.", 400);
   }
 
   const { user, supabase, business, errorResponse } =
@@ -32,13 +32,13 @@ export async function PATCH(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = updateServiceSchema.safeParse(body);
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors;
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       formatFieldValidationSummary(fieldErrors),
       400,
@@ -75,11 +75,11 @@ export async function PATCH(
     .maybeSingle();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to update service.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to update service.", 500);
   }
 
   if (!service) {
-    return apiError("NOT_FOUND", "Service not found.", 404);
+    return apiPrivateError("NOT_FOUND", "Service not found.", 404);
   }
 
   const admin = createSupabaseAdminClient();
@@ -92,5 +92,5 @@ export async function PATCH(
     metadata: { isActive: service.is_active },
   });
 
-  return apiSuccess({ service });
+  return apiPrivateSuccess({ service });
 }

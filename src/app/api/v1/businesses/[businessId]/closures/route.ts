@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import {
-  apiError,
-  apiSuccess,
+  apiPrivateError,
+  apiPrivateSuccess,
   formatFieldValidationSummary,
 } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
@@ -26,13 +26,13 @@ export async function POST(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = createBusinessClosureSchema.safeParse(body);
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors;
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       formatFieldValidationSummary(fieldErrors, {
         closureDate: "Closure date",
@@ -55,13 +55,13 @@ export async function POST(
 
   if (error) {
     if (error.code === "23505") {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         "A closure is already scheduled for that date.",
         409,
       );
     }
-    return apiError("INTERNAL_ERROR", "Unable to add closure date.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to add closure date.", 500);
   }
 
   const admin = createSupabaseAdminClient();
@@ -74,5 +74,5 @@ export async function POST(
     metadata: { closureDate: closure.closure_date },
   });
 
-  return apiSuccess({ closure }, 201);
+  return apiPrivateSuccess({ closure }, 201);
 }

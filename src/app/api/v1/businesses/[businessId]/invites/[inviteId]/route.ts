@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { uuidSchema } from "@/schemas/common";
@@ -11,7 +11,7 @@ export async function DELETE(
   const { businessId, inviteId } = await context.params;
   const validInvite = uuidSchema.safeParse(inviteId);
   if (!validInvite.success) {
-    return apiError("BAD_REQUEST", "Invalid invitation identifier.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid invitation identifier.", 400);
   }
 
   const { user, supabase, business, errorResponse } =
@@ -30,10 +30,10 @@ export async function DELETE(
     .maybeSingle();
 
   if (error) {
-    return apiError("INTERNAL_ERROR", "Unable to revoke invitation.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to revoke invitation.", 500);
   }
   if (!revoked) {
-    return apiError(
+    return apiPrivateError(
       "NOT_FOUND",
       "Pending invitation not found or already resolved.",
       404,
@@ -50,5 +50,5 @@ export async function DELETE(
     metadata: { role: revoked.role },
   });
 
-  return apiSuccess({ invite: revoked });
+  return apiPrivateSuccess({ invite: revoked });
 }

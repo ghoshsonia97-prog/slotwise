@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
 import { after } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import {
   enforceRateLimits,
@@ -34,7 +34,7 @@ export async function POST(
   }
 
   if (business.status !== "active" && business.status !== "pending_verification") {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       `Staff invitations cannot be issued while business status is ${business.status}.`,
       403,
@@ -68,12 +68,12 @@ export async function POST(
   try {
     body = await request.json();
   } catch {
-    return apiError("BAD_REQUEST", "Invalid JSON payload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Invalid JSON payload.", 400);
   }
 
   const parsed = createStaffInviteSchema.safeParse(body);
   if (!parsed.success) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       parsed.error.issues[0]?.message ?? "Invalid invitation details.",
       400,
@@ -93,7 +93,7 @@ export async function POST(
     enforcePlanLimits: subOverview.settings.enforce_plan_limits,
   });
   if (!seatQuota.allowed) {
-    return apiError(
+    return apiPrivateError(
       "POLICY_VIOLATION",
       `Your ${subOverview.effectivePlan.name} plan allows up to ${seatQuota.limit} team member(s). Upgrade your plan to invite more staff.`,
       403,
@@ -122,7 +122,7 @@ export async function POST(
       .maybeSingle();
 
     if (existingMember?.is_active) {
-      return apiError(
+      return apiPrivateError(
         "SLOT_CONFLICT",
         "This user is already an active member of your business team.",
         409,
@@ -162,7 +162,7 @@ export async function POST(
     .single();
 
   if (insertErr || !invite) {
-    return apiError("INTERNAL_ERROR", "Unable to create staff invitation.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to create staff invitation.", 500);
   }
 
   const acceptUrl = `${getAppBaseUrl()}/invites/accept?token=${encodeURIComponent(rawToken)}`;
@@ -204,5 +204,5 @@ export async function POST(
     void flushPendingNotificationsSafely({ limit: 5 });
   }
 
-  return apiSuccess({ invite, acceptUrl }, 201);
+  return apiPrivateSuccess({ invite, acceptUrl }, 201);
 }

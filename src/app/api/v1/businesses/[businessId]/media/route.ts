@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
-import { apiError, apiSuccess } from "@/lib/api-response";
+import { apiPrivateError, apiPrivateSuccess } from "@/lib/api-response";
 import { requireApiBusinessAccess } from "@/lib/auth/guards";
 import { enforceRateLimits } from "@/lib/auth/rate-limit";
 import {
@@ -64,7 +64,7 @@ export async function POST(
   }
 
   if (business.status === "suspended" || business.status === "archived") {
-    return apiError(
+    return apiPrivateError(
       "FORBIDDEN",
       `Media cannot be updated while status is ${business.status}.`,
       403,
@@ -89,7 +89,7 @@ export async function POST(
 
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("multipart/form-data")) {
-    return apiError("BAD_REQUEST", "Expected multipart form data.", 400);
+    return apiPrivateError("BAD_REQUEST", "Expected multipart form data.", 400);
   }
 
   const contentLengthHeader = request.headers.get("content-length");
@@ -99,7 +99,7 @@ export async function POST(
       Number.isFinite(declaredBytes) &&
       declaredBytes > MAX_MULTIPART_MEDIA_BYTES
     ) {
-      return apiError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 413);
+      return apiPrivateError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 413);
     }
   }
 
@@ -108,10 +108,10 @@ export async function POST(
     MAX_MULTIPART_MEDIA_BYTES,
   );
   if (bounded.tooLarge) {
-    return apiError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 413);
+    return apiPrivateError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 413);
   }
   if (bounded.readError || !bounded.buffer) {
-    return apiError("BAD_REQUEST", "Expected multipart form data.", 400);
+    return apiPrivateError("BAD_REQUEST", "Expected multipart form data.", 400);
   }
 
   let formData: FormData;
@@ -123,22 +123,22 @@ export async function POST(
       headers: { "content-type": contentType },
     }).formData();
   } catch {
-    return apiError("BAD_REQUEST", "Expected multipart form data.", 400);
+    return apiPrivateError("BAD_REQUEST", "Expected multipart form data.", 400);
   }
 
   const kind = formData.get("kind");
   const file = formData.get("file");
 
   if (kind !== "logo" && kind !== "cover") {
-    return apiError("BAD_REQUEST", "Media kind must be 'logo' or 'cover'.", 400);
+    return apiPrivateError("BAD_REQUEST", "Media kind must be 'logo' or 'cover'.", 400);
   }
 
   if (!(file instanceof File)) {
-    return apiError("BAD_REQUEST", "Please choose an image file to upload.", 400);
+    return apiPrivateError("BAD_REQUEST", "Please choose an image file to upload.", 400);
   }
 
   if (!isAllowedMediaMimeType(file.type)) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       "Only PNG, JPEG, and WebP images are supported.",
       400,
@@ -146,13 +146,13 @@ export async function POST(
   }
 
   if (file.size <= 0 || file.size > MAX_BUSINESS_MEDIA_BYTES) {
-    return apiError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 400);
+    return apiPrivateError("BAD_REQUEST", "Image file must be 2 MB or smaller.", 400);
   }
 
   const buffer = Buffer.from(await file.arrayBuffer());
   const detected = detectImageFormatFromBytes(buffer);
   if (!detected || detected.mimeType !== file.type) {
-    return apiError(
+    return apiPrivateError(
       "BAD_REQUEST",
       "Uploaded file content does not match a valid PNG, JPEG, or WebP image.",
       400,
@@ -171,7 +171,7 @@ export async function POST(
     });
 
   if (uploadError) {
-    return apiError("INTERNAL_ERROR", "Unable to upload image to storage.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to upload image to storage.", 500);
   }
 
   const {
@@ -208,13 +208,13 @@ export async function POST(
     }
 
     if (!updateError && !updatedBusiness) {
-      return apiError(
+      return apiPrivateError(
         "POLICY_VIOLATION",
         "Business media was updated concurrently by another request. Please refresh and try again.",
         409,
       );
     }
-    return apiError("INTERNAL_ERROR", "Unable to save image URL.", 500);
+    return apiPrivateError("INTERNAL_ERROR", "Unable to save image URL.", 500);
   }
 
   const previousObjectPath = extractBusinessLogoStoragePath(
@@ -239,7 +239,7 @@ export async function POST(
     metadata: { kind, objectPath },
   });
 
-  return apiSuccess({
+  return apiPrivateSuccess({
     kind,
     url: publicUrl,
     business: updatedBusiness,

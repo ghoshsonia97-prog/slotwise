@@ -1695,14 +1695,19 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
   }) => {
     await guardAgainstExternalSupabase(context);
 
-    // 1. Public /pricing page with monthly/annual toggle + mobile check
+    // 1. Public /pricing page with provisional pricing disclosure, cycle preference toggle & mobile check
     await page.goto(`${BASE_URL}/pricing`);
     await expect(
       page.getByRole("heading", { name: /Predictable scheduling plans/i }),
     ).toBeVisible();
-    await expect(page.getByText("₹499").first()).toBeVisible();
-    await page.getByRole("button", { name: /Annual billing/i }).click();
-    await expect(page.getByText("₹4,990").first()).toBeVisible();
+    await expect(page.getByText(/Pricing To Be Confirmed/i).first()).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Annual preference/i }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Annual preference/i }).click();
+    await expect(
+      page.getByRole("link", { name: /Request Business Plus/i }),
+    ).toHaveAttribute("href", /interval=annual/);
 
     await page.setViewportSize({ width: 390, height: 844 });
     const pricingOverflow = await page.evaluate(

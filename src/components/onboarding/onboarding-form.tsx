@@ -521,8 +521,10 @@ export function OnboardingForm({
             </div>
             <div className="flex items-center text-xs text-muted-foreground">
               {selectedPlan
-                ? `Every newly approved business starts on Starter FREE. Your selected ${selectedPlan.replace("_", " ")} plan preference is linked on your Billing page.`
-                : "Every newly approved business starts on Starter FREE and includes one 14-day Professional free trial per owner account."}
+                ? selectedPlan === "starter"
+                  ? "Every newly approved business starts on Starter (Free) with no card or payment required."
+                  : `Every newly approved business starts on Starter (Free). Your ${selectedPlan.replace("_", " ")} preference (${selectedInterval}) is linked as a manual request in Billing—no payment is collected and final commercial pricing is to be confirmed.`
+                : "Every newly approved business starts on Starter (Free) and includes one 14-day Professional evaluation trial per owner account with no payment required."}
             </div>
           </div>
         </CardContent>

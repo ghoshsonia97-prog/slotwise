@@ -152,11 +152,22 @@ export function SignupForm({
             <div className="rounded-md border border-primary/20 bg-accent/60 px-3 py-2 text-xs text-foreground">
               {selectedPlan && (
                 <p>
-                  Selected plan:{" "}
-                  <span className="font-semibold capitalize">
-                    {selectedPlan.replace("_", " ")}
-                  </span>{" "}
-                  (carried into business onboarding after verification).
+                  {selectedPlan === "starter" ? (
+                    <>
+                      Selected workspace tier:{" "}
+                      <span className="font-semibold">Starter (Free)</span>{" "}
+                      — carried into business onboarding after verification.
+                    </>
+                  ) : (
+                    <>
+                      Requested plan preference:{" "}
+                      <span className="font-semibold capitalize">
+                        {selectedPlan.replace("_", " ")}
+                      </span>{" "}
+                      — carried into onboarding as a manual request (no payment
+                      collected; commercial pricing is to be confirmed).
+                    </>
+                  )}
                 </p>
               )}
               {referralCode && (
@@ -270,6 +281,23 @@ export function SignupForm({
               "Create account"
             )}
           </Button>
+          <p className="text-center text-xs leading-relaxed text-muted-foreground">
+            Review our{" "}
+            <Link
+              href="/privacy"
+              className="font-medium text-foreground underline underline-offset-4 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+            >
+              Privacy Policy (Draft)
+            </Link>{" "}
+            and{" "}
+            <Link
+              href="/terms"
+              className="font-medium text-foreground underline underline-offset-4 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+            >
+              Terms &amp; Conditions (Draft)
+            </Link>
+            .
+          </p>
           <p className="text-center text-sm text-muted-foreground">
             Already have an account?{" "}
             <Link

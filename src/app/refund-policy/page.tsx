@@ -4,63 +4,72 @@ import { PolicyPageShell } from "@/components/layout/policy-page-shell";
 export const metadata: Metadata = {
   title: "Refund & Settlement Policy (Draft)",
   description:
-    "Draft disclosure explaining merchant responsibility for appointment refunds, automated mismatch/late-capture flags, and gateway settlement.",
+    "Draft disclosure clarifying current offline-only appointment booking status, off-platform business refunds, and inactive future gateway rules.",
 };
 
 export default function RefundPolicyPage() {
   return (
     <PolicyPageShell
       title="Refund & Payment Settlement Policy (Draft)"
-      subtitle="Pending review. Clarifies direct settlement to businesses, refund responsibility, and gateway processing timelines."
+      subtitle="Pending review. Explains that online payments are currently disabled, how off-platform business fees are handled, and planned future gateway safeguards."
+      currentPath="/refund-policy"
+      statusItems={[
+        { label: "In-App Payments", value: "Disabled in This Environment" },
+        { label: "Escrow / Fund Holding", value: "None (Slotwise Holds No Funds)" },
+        { label: "Refund Handling", value: "Handled Directly by Business" },
+      ]}
     >
-      <section className="space-y-2">
+      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold text-foreground">
-          1. Direct Settlement Ownership
+          1. Current Online Payment &amp; Refund Status
         </h2>
         <p className="text-muted-foreground">
-          When online appointment payments are enabled, customer payments settle
-          directly into the participating business&apos;s connected Razorpay
-          merchant account. Slotwise does not take custody of customer
-          appointment funds or issue settlements on a business&apos;s behalf.
+          Online appointment payment collection and automated SaaS subscription
+          charging are currently disabled on this environment. Slotwise does not
+          process customer card, UPI, or wallet payments, collect booking
+          deposits, or hold customer funds in escrow here.
         </p>
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold text-foreground">
-          2. Eligibility &amp; Merchant Refund Processing
+          2. Off-Platform Payments &amp; Business Refund Terms
+        </h2>
+        <p className="text-muted-foreground">
+          When a customer pays a participating business directly outside the
+          Slotwise application (for example, in person at a clinic, salon, or
+          office), any refund eligibility, deduction, or timeline is governed
+          strictly by that individual business&apos;s own refund terms and
+          applicable consumer law. Customers should contact the business using
+          the details shown on its storefront or booking pass.
+        </p>
+      </section>
+
+      <section className="space-y-3 rounded-xl border border-border bg-card p-5">
+        <h2 className="text-lg font-semibold text-foreground">
+          3. Future Gateway-Enabled Architecture (Inactive Until Enabled)
         </h2>
         <ul className="list-disc space-y-1.5 pl-5 text-muted-foreground">
           <li>
-            Service providers determine refund eligibility for completed or
-            cancelled appointments in accordance with their published storefront
-            cancellation terms and applicable consumer law.
+            If online payments are explicitly enabled in a future release,
+            payments would settle directly into the participating business&apos;s
+            connected merchant account rather than into a pooled Slotwise
+            escrow balance.
           </li>
           <li>
-            If a payment is captured after a reservation hold expired or with an
-            amount mismatch, Slotwise automatically cancels the unpaid slot hold
-            and flags the order for full refund review.
+            In that future payment mode, automated server safeguards flag
+            expired-hold captures or amount mismatches for full refund review.
           </li>
           <li>
-            Full or partial refunds initiated by the business owner via the
-            Slotwise Payments dashboard are submitted directly to Razorpay
-            against the merchant&apos;s connected payment ID.
+            Gateway bank settlement timelines and dispute escalation SLAs will
+            be published once finalized:{" "}
+            <span className="font-mono">
+              [TO BE CONFIRMED: Final Merchant Refund SLA]
+            </span>
+            . Unresolved customer disputes will route to{" "}
+            <span className="font-mono">[TO BE CONFIRMED: Support Email]</span>.
           </li>
         </ul>
-      </section>
-
-      <section className="space-y-2">
-        <h2 className="text-lg font-semibold text-foreground">
-          3. Timelines &amp; Support Escalation
-        </h2>
-        <p className="text-muted-foreground">
-          Standard gateway bank settlement timelines apply (
-          <span className="font-mono">
-            [TO BE CONFIRMED: Final Merchant Refund SLA / e.g. gateway-standard
-            5–7 business days subject to Razorpay &amp; issuing bank]
-          </span>
-          ). Unresolved customer disputes may be escalated to{" "}
-          <span className="font-mono">[TO BE CONFIRMED: Support Email]</span>.
-        </p>
       </section>
     </PolicyPageShell>
   );

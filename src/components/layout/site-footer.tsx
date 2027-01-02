@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { CalendarClock } from "lucide-react";
 
+const FOOTER_LINK_CLASS =
+  "rounded-xs transition-colors hover:text-foreground hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+
 export function SiteFooter() {
   return (
     <footer className="border-t border-border bg-card">
@@ -9,7 +12,7 @@ export function SiteFooter() {
           <div className="space-y-2.5 sm:col-span-2 lg:col-span-2">
             <Link
               href="/"
-              className="inline-flex items-center gap-2 text-foreground"
+              className="inline-flex items-center gap-2 rounded-md text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
               <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
                 <CalendarClock className="h-4 w-4" aria-hidden="true" />
@@ -24,22 +27,22 @@ export function SiteFooter() {
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
               For Customers
-            </p>
+            </h2>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
               <li>
-                <Link href="/#directory" className="hover:text-foreground">
+                <Link href="/#directory" className={FOOTER_LINK_CLASS}>
                   Browse Businesses
                 </Link>
               </li>
               <li>
-                <Link href="/account" className="hover:text-foreground">
+                <Link href="/account" className={FOOTER_LINK_CLASS}>
                   My Bookings
                 </Link>
               </li>
               <li>
-                <Link href="/auth/login" className="hover:text-foreground">
+                <Link href="/auth/login" className={FOOTER_LINK_CLASS}>
                   Customer Sign In
                 </Link>
               </li>
@@ -47,27 +50,27 @@ export function SiteFooter() {
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
               For Businesses
-            </p>
+            </h2>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
               <li>
-                <Link href="/pricing" className="hover:text-foreground">
+                <Link href="/pricing" className={FOOTER_LINK_CLASS}>
                   Pricing &amp; Plans
                 </Link>
               </li>
               <li>
-                <Link href="/onboarding" className="hover:text-foreground">
+                <Link href="/onboarding" className={FOOTER_LINK_CLASS}>
                   Register Your Business
                 </Link>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-foreground">
+                <Link href="/dashboard" className={FOOTER_LINK_CLASS}>
                   Owner Dashboard
                 </Link>
               </li>
               <li>
-                <Link href="/api/health" className="hover:text-foreground">
+                <Link href="/api/health" className={FOOTER_LINK_CLASS}>
                   System Health
                 </Link>
               </li>
@@ -75,40 +78,37 @@ export function SiteFooter() {
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
               Policies (Draft)
-            </p>
+            </h2>
             <ul className="space-y-1.5 text-xs text-muted-foreground">
               <li>
-                <Link href="/about" className="hover:text-foreground">
+                <Link href="/about" className={FOOTER_LINK_CLASS}>
                   About Slotwise
                 </Link>
               </li>
               <li>
-                <Link href="/contact" className="hover:text-foreground">
+                <Link href="/contact" className={FOOTER_LINK_CLASS}>
                   Contact &amp; Support
                 </Link>
               </li>
               <li>
-                <Link href="/privacy" className="hover:text-foreground">
+                <Link href="/privacy" className={FOOTER_LINK_CLASS}>
                   Privacy Policy
                 </Link>
               </li>
               <li>
-                <Link href="/terms" className="hover:text-foreground">
+                <Link href="/terms" className={FOOTER_LINK_CLASS}>
                   Terms &amp; Conditions
                 </Link>
               </li>
               <li>
-                <Link
-                  href="/cancellation-policy"
-                  className="hover:text-foreground"
-                >
+                <Link href="/cancellation-policy" className={FOOTER_LINK_CLASS}>
                   Cancellation Policy
                 </Link>
               </li>
               <li>
-                <Link href="/refund-policy" className="hover:text-foreground">
+                <Link href="/refund-policy" className={FOOTER_LINK_CLASS}>
                   Refund Policy
                 </Link>
               </li>

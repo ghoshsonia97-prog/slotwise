@@ -5,6 +5,10 @@ import { SiteHeader } from "@/components/layout/site-header";
 import { PricingExperience } from "@/components/pricing/pricing-experience";
 import { getServerAuthContext } from "@/lib/auth/guards";
 import {
+  isRazorpayPaymentsEnabled,
+  isSubscriptionBillingEnabled,
+} from "@/schemas/server-env";
+import {
   DEFAULT_BILLING_SETTINGS,
   FALLBACK_STARTER_PLAN,
   isSubscriptionSchemaMissingError,
@@ -15,7 +19,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 export const metadata: Metadata = {
   title: "Pricing & Plans",
   description:
-    "Compare Slotwise Starter, Professional, Business Plus, and Custom scheduling plans.",
+    "Compare Slotwise workspace capabilities, Starter free access, 14-day Professional evaluation trials, and provisional pre-launch tier details.",
 };
 
 async function PricingContent() {
@@ -84,6 +88,8 @@ async function PricingContent() {
       hasBusiness={hasBusiness}
       primaryBusinessId={primaryBusinessId}
       configUnavailable={Boolean(configQueryError)}
+      billingEnabled={isSubscriptionBillingEnabled()}
+      paymentsEnabled={isRazorpayPaymentsEnabled()}
     />
   );
 }

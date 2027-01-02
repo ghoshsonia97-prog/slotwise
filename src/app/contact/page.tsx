@@ -4,19 +4,31 @@ import { PolicyPageShell } from "@/components/layout/policy-page-shell";
 export const metadata: Metadata = {
   title: "Contact & Support (Draft)",
   description:
-    "Platform support channels, merchant billing assistance, and customer booking support responsibility disclosures.",
+    "Platform support channels, booking inquiry routing, and unconfirmed operator contact placeholders.",
 };
 
 export default function ContactPage() {
   return (
     <PolicyPageShell
       title="Contact & Support (Draft)"
-      subtitle="Support contact channels and responsibility boundaries between Slotwise platform operations and participating service businesses."
+      subtitle="Contact responsibilities between participating service businesses and Slotwise platform operations."
+      currentPath="/contact"
+      statusItems={[
+        { label: "Booking Changes", value: "Contact Storefront Business" },
+        { label: "Web Contact Form", value: "Not Active on This Page" },
+        { label: "Operator Details", value: "Pending Owner Confirmation" },
+      ]}
     >
-      <section className="space-y-3 rounded-lg border border-border bg-card p-5">
+      <section className="space-y-3 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold text-foreground">
-          Platform Operator Contact Details (Draft)
+          1. Platform Operator Contact Details (Draft)
         </h2>
+        <p className="text-xs text-muted-foreground">
+          Verified corporate registration, phone, address, and support mailbox
+          details are intentionally withheld until confirmed by the platform
+          owner. This page does not include an active web contact submission
+          form.
+        </p>
         <dl className="grid gap-3 text-sm text-muted-foreground sm:grid-cols-2">
           <div>
             <dt className="text-xs font-medium text-foreground">
@@ -57,27 +69,29 @@ export default function ContactPage() {
         </dl>
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold text-foreground">
-          Appointment &amp; Service-Specific Inquiries
+          2. Appointment &amp; Service-Specific Inquiries
         </h2>
         <p className="text-muted-foreground">
-          For questions regarding appointment timing, rescheduling, service
-          quality, or service-fee refunds for a specific booking, customers
-          should contact the respective service business directly using the
-          contact details displayed on that business&apos;s public storefront page
-          and booking confirmation pass.
+          For questions about appointment timing, rescheduling, cancellations,
+          service delivery, or off-platform payments for a specific booking,
+          customers should contact the respective service business directly
+          using the phone number, email, or address displayed on that
+          business&apos;s public storefront page and booking confirmation pass.
         </p>
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold text-foreground">
-          Platform &amp; Merchant Onboarding Inquiries
+          3. Platform &amp; Workspace Inquiries
         </h2>
         <p className="text-muted-foreground">
-          Business owners seeking assistance with workspace billing, SaaS
-          subscription plans, or payment account connectivity will use the
-          verified support channel above once production onboarding is finalized.
+          Business owners seeking help with business verification onboarding,
+          workspace settings, or provisional tier evaluations will use the
+          verified support channel listed above once operator contact details
+          are finalized. Commercial subscription billing and online payment
+          processing remain disabled.
         </p>
       </section>
     </PolicyPageShell>

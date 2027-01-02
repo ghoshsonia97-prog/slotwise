@@ -100,7 +100,7 @@ export function PricingExperience({
       <section className="mx-auto max-w-6xl px-4 text-center sm:px-6">
         <Badge
           variant="outline"
-          className="border-primary/25 bg-accent px-3 py-1 text-xs font-medium text-accent-foreground"
+          className="h-auto max-w-full whitespace-normal border-primary/25 bg-accent px-3 py-1 text-center text-xs font-medium leading-snug text-accent-foreground"
         >
           {billingEnabled
             ? `Transparent Workspace Plans · ${settings.default_trial_days}-Day Professional Trial`
@@ -170,7 +170,7 @@ export function PricingExperience({
         )}
 
         <div className="mt-8 flex flex-col items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-border bg-card p-1 shadow-xs">
+          <div className="inline-flex max-w-full flex-wrap items-center justify-center rounded-lg border border-border bg-card p-1 shadow-xs">
             <button
               type="button"
               onClick={() => setInterval("monthly")}

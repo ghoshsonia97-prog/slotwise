@@ -347,6 +347,10 @@ test("Phase 18.2: Public /pricing hides unconfirmed DB prices when billing is di
 
   // Clearly communicates provisional status, disabled billing, and request-only distinction
   assert.match(guestHtml, /PROVISIONAL TIERS — COMMERCIAL BILLING/i);
+  assert.match(guestHtml, /whitespace-normal/);
+  assert.match(guestHtml, /max-w-full/);
+  assert.match(guestHtml, /h-auto/);
+  assert.match(guestHtml, /text-center/);
   assert.match(guestHtml, /Pricing To Be Confirmed/);
   assert.match(guestHtml, /Provisional · To Be Confirmed/);
   assert.match(guestHtml, /Monthly preference/);

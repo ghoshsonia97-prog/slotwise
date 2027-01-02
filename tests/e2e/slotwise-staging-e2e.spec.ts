@@ -1709,12 +1709,21 @@ test.describe("Slotwise Comprehensive Staging Readiness E2E Suite", () => {
       page.getByRole("link", { name: /Request Business Plus/i }),
     ).toHaveAttribute("href", /interval=annual/);
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    const pricingOverflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth + 1,
-    );
-    expect(pricingOverflow).toBe(false);
-    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 375, height: 812 },
+      { width: 360, height: 800 },
+      { width: 1280, height: 800 },
+    ]) {
+      await page.setViewportSize(vp);
+      const pricingOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 1,
+      );
+      expect(
+        pricingOverflow,
+        `Unexpected horizontal overflow on /pricing at ${vp.width}x${vp.height}`,
+      ).toBe(false);
+    }
 
     // 2. Owner Overview + Billing & Plan management + Trial + Referral code
     await setAuthCookie(context, "token-owner", "owner@greenleaf.example", OWNER_USER_ID);
